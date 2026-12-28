@@ -1,0 +1,98 @@
+# Embedding lua-wintray
+
+lua-wintray is a Windows notification-area (system tray) module for Lua 5.4.
+The native core (`src/wintray_core.c`) and Lua binding (`src/wintray_lua.c`)
+implement the contract in `src/wintray_core.h`. This document describes how a
+host program or standalone interpreter consumes the module.
+
+## Consumption models
+
+| Model | Artifact | Registration | Lua runtime |
+| --- | --- | --- | --- |
+| Dynamic module | `wintray.dll` | `require("wintray")` via `package.cpath` | links the same `lua54.dll` as the interpreter |
+| Static / embedded host | linked into the host exe | `luaL_requiref(L, "wintray", luaopen_wintray, 1)` | host's `lua_State`; links `lua54.dll` or static Lua |
+
+In both models the module contains **no Lua runtime of its own**. It operates
+only on the `lua_State` supplied by the host/interpreter. Do not bundle a
+private copy of Lua into `wintray.dll`.
+
+With `luaL_requiref(..., glb=1)` the module is published in `package.loaded`
+(and as a global), so the same Lua code — including `tests/smoke.lua` — works
+unchanged in both models via `require("wintray")`.
+
+## ABI, architecture and runtime matching
+
+All of the following must match, or the process will crash or misbehave:
+
+- **Architecture**: host exe, `wintray.dll` and `lua54.dll` must all be x64
+  (or all x86). CMake defaults here to `-A x64`; keep interpreter, module and
+  host on the same arch.
+- **Lua version/ABI**: module and host must use the same Lua 5.4 ABI
+  (`LUA_VERSION_NUM 504`). This project pins PUC Lua 5.4.9, hash-verified at
+  configure time.
+- **C runtime**: use one CRT model everywhere — dynamic `/MD` (CMake default)
+  or static `/MT`, but never mix. Mixing `/MT` host with `/MD` module breaks
+  CRT ownership of heap allocations across the boundary.
+- **One Lua runtime per process**: the dynamic module must link the *same*
+  `lua54.dll` as the interpreter (same file on disk), not just the same
+  version. Static hosts link one static Lua runtime into the exe.
+
+## Message-pump requirements (embedded hosts)
+
+From the contract in `src/wintray_core.h`:
+
+- All wintray calls must be made on the **thread that created the tray
+  icon**, and only that thread polls events.
+- The host thread must run a **Win32 message loop**
+  (`PeekMessage`/`GetMessage` + `TranslateMessage`/`DispatchMessage`) so the
+  tray window receives its `WM_*` messages. `wt_poll()` only drains the
+  event queue that the window procedure fills; it does not pump messages.
+- `wt_poll(tray, 0)` is non-blocking; `wt_poll(tray, -1)` waits for the next
+  event. Normal host message dispatch may also populate the queue.
+- An embedded host must **not consume `WM_QUIT`** or other foreign HWND
+  messages inside the poll path; `wt_destroy()` never quits or exits the
+  host.
+- Creating or destroying the icon must not steal focus or involve Explorer
+  beyond the normal notification-area icon lifecycle.
+
+`tests/embedded_smoke.c` demonstrates the required pattern: create state,
+`luaL_requiref`, run the script, then keep dispatching messages on the same
+thread after Lua teardown.
+
+## Expected Lua API surface
+
+The binding (`src/wintray_lua.c`) is expected to expose, at module level:
+
+```lua
+local wintray = require("wintray")
+local tray = wintray.create(tooltip, icon_path, guid) -- nil icon/guid = defaults
+wintray.set_tooltip(tray, text)    --> boolean
+wintray.set_visible(tray, boolean) --> boolean (false = hide)
+wintray.poll(tray, timeout_ms)     --> event table {type=..., id=..., x=..., y=...} or nil
+wintray.destroy(tray)              --> close/destroy
+-- optional: wintray.last_error() --> string
+```
+
+`tests/smoke.lua` asserts exactly this surface; if the binding differs, update
+both together.
+
+## Build and test
+
+Requires MSVC BuildTools and a Windows SDK (both discovered automatically by
+CMake), plus CMake >= 3.24 and Go Task.
+
+```
+task configure   # cmake -S . -B build -A x64 (fetches + hash-verifies Lua 5.4.9)
+task build       # builds lua54.dll, lua54_static, lua.exe and (when present) wintray
+task test        # ctest: smoke_syntax, embedded_smoke, smoke_standalone
+```
+
+Tests that need the native module are only registered once
+`src/wintray_core.c` and `src/wintray_lua.c` exist; until then CMake prints a
+warning and skips them rather than faking a pass. `smoke_syntax` always runs
+and only checks that `tests/smoke.lua` compiles.
+
+Options:
+
+- `WINTRAY_HOST_STATIC_LUA=ON` — link embedded hosts against static Lua
+  (`lua54_static`) instead of `lua54.dll`.
