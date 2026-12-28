@@ -17,12 +17,12 @@
 
 ---A single menu item for tray:set_menu().
 ---@class wintray.MenuItem
----@field id integer      # Positive unique command id; 0 is a separator
----@field label string    # UTF-8 label text (no embedded NUL)
----@field enabled boolean # Whether the item is selectable
----@field checked boolean # Whether the item shows a checkmark
+---@field id integer       # Positive unique command id; 0 is a separator
+---@field label string?    # UTF-8 label; optional for separators (id=0)
+---@field enabled boolean? # Default true when omitted
+---@field checked boolean? # Default false when omitted
 
----Options accepted by wintray.new().
+---Options accepted by wintray.new(). All fields optional.
 ---@class wintray.Opts
 ---@field tooltip string?  # Initial tooltip text (UTF-8, no embedded NUL)
 ---@field icon string?     # Icon file path; empty/NIL uses system default

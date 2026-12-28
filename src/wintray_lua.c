@@ -6,7 +6,8 @@
  *
  * Error model:
  *   - Native failures (wt_* returns 0 or -1) -> return nil, error_string
- *   - Validation errors (wrong type, embedded NUL, closed tray)
+ *   - Validation errors (wrong type, embedded NUL, closed tray,
+ *     out-of-range values, duplicate IDs)
  *     -> conventional Lua error via luaL_error / luaL_argcheck
  *
  * The binding never calls into the Lua VM from WndProc and never exits
@@ -15,6 +16,7 @@
  */
 #include <string.h>
 #include <stdlib.h>
+#include <limits.h>
 
 #include <lua.h>
 #include <lauxlib.h>
@@ -63,6 +65,7 @@ static void wt_luaL_setfuncs(lua_State *L, const luaL_Reg *l, int nup) {
 /* ------------------------------------------------------------------ */
 
 #define WINTRAY_METATABLE "wintray.tray"
+#define WT_MAX_MENU_ITEMS 256
 
 typedef struct {
     wt_tray *tray;
@@ -97,6 +100,14 @@ static int wt_lua_push_error(lua_State *L, const char *fallback) {
     return 2;
 }
 
+/* Raw field read: push the value of field `key` from the table at `tidx`.
+ * Bypasses __index metamethods to avoid transient unanchored strings. */
+static void wt_lua_rawgetfield(lua_State *L, int tidx, const char *key) {
+    tidx = lua_absindex(L, tidx);
+    lua_pushstring(L, key);
+    lua_rawget(L, tidx);
+}
+
 /* ------------------------------------------------------------------ */
 /* Module function: wintray.new(opts)                                  */
 /* ------------------------------------------------------------------ */
@@ -110,35 +121,41 @@ static int wt_l_new(lua_State *L) {
     if (!lua_isnoneornil(L, 1)) {
         luaL_checktype(L, 1, LUA_TTABLE);
 
-        lua_getfield(L, 1, "tooltip");
-        if (!lua_isnoneornil(L, -1))
+        wt_lua_rawgetfield(L, 1, "tooltip");
+        if (!lua_isnil(L, -1))
             tooltip = wt_lua_checkstring(L, -1, &len);
         lua_pop(L, 1);
 
-        lua_getfield(L, 1, "icon");
-        if (!lua_isnoneornil(L, -1))
+        wt_lua_rawgetfield(L, 1, "icon");
+        if (!lua_isnil(L, -1))
             icon_path = wt_lua_checkstring(L, -1, &len);
         lua_pop(L, 1);
 
-        lua_getfield(L, 1, "guid");
-        if (!lua_isnoneornil(L, -1))
+        wt_lua_rawgetfield(L, 1, "guid");
+        if (!lua_isnil(L, -1))
             guid = wt_lua_checkstring(L, -1, &len);
         lua_pop(L, 1);
     }
 
-    wt_tray *tray = wt_create(tooltip, icon_path, guid);
-    if (tray == NULL)
-        return wt_lua_push_error(L, "wt_create failed");
-
+    /* Allocate userdata FIRST with a NULL native pointer and arm the
+     * metatable. If lua_newuserdata OOM-longjmps, no native tray exists
+     * to leak. If wt_create fails, __gc sees tray==NULL and does nothing. */
     lua_wintray_t *ud =
         (lua_wintray_t *)lua_newuserdata(L, sizeof(lua_wintray_t));
-    ud->tray = tray;
+    ud->tray = NULL;
     ud->closed = 0;
 
     luaL_getmetatable(L, WINTRAY_METATABLE);
     lua_setmetatable(L, -2);
 
-    return 1;
+    wt_tray *tray = wt_create(tooltip, icon_path, guid);
+    if (tray == NULL) {
+        lua_pop(L, 1);  /* discard userdata; __gc is a no-op on NULL tray */
+        return wt_lua_push_error(L, "wt_create failed");
+    }
+
+    ud->tray = tray;
+    return 1;  /* userdata is on top of the stack */
 }
 
 /* ------------------------------------------------------------------ */
@@ -185,20 +202,52 @@ static int wt_l_set_menu(lua_State *L) {
     luaL_checktype(L, 2, LUA_TTABLE);
 
     size_t count = lua_rawlen(L, 2);
+    if (count > WT_MAX_MENU_ITEMS)
+        return luaL_error(L, "too many menu items (max %d)", WT_MAX_MENU_ITEMS);
+
+    if (!lua_checkstack(L, 8))
+        return luaL_error(L, "not enough Lua stack space");
+
+    int ids[WT_MAX_MENU_ITEMS];
     size_t i;
 
     /* Pass 1: validate every item. Raises Lua errors before any
-     * allocation, so a longjmp here leaks nothing. */
+     * allocation, so a longjmp here leaks nothing. Stack usage is
+     * bounded: one item table + one field value at a time. */
     for (i = 1; i <= count; i++) {
-        lua_rawgeti(L, 2, i);
-        luaL_checktype(L, -1, LUA_TTABLE);
+        lua_rawgeti(L, 2, (lua_Integer)i);  /* push item table */
+        int item_idx = lua_gettop(L);
 
-        lua_getfield(L, -1, "id");
-        luaL_checkinteger(L, -1);
+        /* id: required, integer in [0, INT_MAX] */
+        wt_lua_rawgetfield(L, item_idx, "id");
+        {
+            lua_Integer id_val = luaL_checkinteger(L, -1);
+            if (id_val < 0 || id_val > INT_MAX)
+                return luaL_error(L, "menu id out of range [0, %d]", INT_MAX);
+            ids[i - 1] = (int)id_val;
+        }
         lua_pop(L, 1);
 
-        lua_getfield(L, -1, "label");
-        {
+        /* duplicate check for positive (non-separator) IDs */
+        if (ids[i - 1] > 0) {
+            size_t j;
+            for (j = 0; j < i - 1; j++) {
+                if (ids[j] == ids[i - 1])
+                    return luaL_error(L, "duplicate menu id %d", ids[i - 1]);
+            }
+        }
+
+        /* label: required for non-separator (id>0), optional for
+         * separator (id==0). If present, must be a NUL-free string. */
+        wt_lua_rawgetfield(L, item_idx, "label");
+        if (ids[i - 1] == 0) {
+            if (!lua_isnil(L, -1)) {
+                size_t len;
+                const char *label = luaL_checklstring(L, -1, &len);
+                luaL_argcheck(L, strlen(label) == len, -1,
+                              "label contains embedded NUL");
+            }
+        } else {
             size_t len;
             const char *label = luaL_checklstring(L, -1, &len);
             luaL_argcheck(L, strlen(label) == len, -1,
@@ -206,52 +255,101 @@ static int wt_l_set_menu(lua_State *L) {
         }
         lua_pop(L, 1);
 
-        lua_getfield(L, -1, "enabled");
+        /* enabled: optional; if present must be boolean. Default true. */
+        wt_lua_rawgetfield(L, item_idx, "enabled");
+        if (!lua_isnil(L, -1))
+            luaL_argcheck(L, lua_isboolean(L, -1), -1,
+                          "enabled must be a boolean");
         lua_pop(L, 1);
 
-        lua_getfield(L, -1, "checked");
+        /* checked: optional; if present must be boolean. Default false. */
+        wt_lua_rawgetfield(L, item_idx, "checked");
+        if (!lua_isnil(L, -1))
+            luaL_argcheck(L, lua_isboolean(L, -1), -1,
+                          "checked must be a boolean");
         lua_pop(L, 1);
 
         lua_pop(L, 1);  /* pop item table */
     }
 
-    /* Pass 2: allocate and fill. Item tables stay on the stack so their
-     * label strings remain anchored until wt_set_menu copies them. */
+    /* Pass 2: allocate and fill. All validation is done in pass 1, so
+     * no Lua longjmp can occur during the fill loop. The only failure
+     * mode is malloc, which is handled with clean up before luaL_error. */
     wt_menu_item *items = NULL;
+    char *label_buf = NULL;
+
     if (count > 0) {
+        /* Compute total label buffer size (first fill sub-pass). */
+        size_t total_label_len = 0;
+        for (i = 1; i <= count; i++) {
+            lua_rawgeti(L, 2, (lua_Integer)i);
+            int item_idx = lua_gettop(L);
+
+            wt_lua_rawgetfield(L, item_idx, "label");
+            if (!lua_isnil(L, -1)) {
+                size_t len;
+                lua_tolstring(L, -1, &len);  /* safe: pass 1 validated */
+                total_label_len += len + 1;
+            }
+            lua_pop(L, 1);
+
+            lua_pop(L, 1);  /* pop item table */
+        }
+
         items = (wt_menu_item *)malloc(count * sizeof(wt_menu_item));
-        if (items == NULL)
+        label_buf = (char *)malloc(total_label_len > 0 ? total_label_len : 1);
+        if (items == NULL || label_buf == NULL) {
+            free(items);
+            free(label_buf);
             return luaL_error(L, "out of memory");
+        }
+        memset(items, 0, count * sizeof(wt_menu_item));
     }
 
+    /* Fill items array. Raw reads only; no metamethods can fire. */
+    char *label_ptr = label_buf;
     for (i = 1; i <= count; i++) {
-        lua_rawgeti(L, 2, i);
+        lua_rawgeti(L, 2, (lua_Integer)i);
         int item_idx = lua_gettop(L);
 
-        lua_getfield(L, item_idx, "id");
+        wt_lua_rawgetfield(L, item_idx, "id");
         items[i - 1].id = (int)lua_tointeger(L, -1);
         lua_pop(L, 1);
 
-        lua_getfield(L, item_idx, "label");
-        items[i - 1].label = lua_tostring(L, -1);
+        wt_lua_rawgetfield(L, item_idx, "label");
+        if (!lua_isnil(L, -1)) {
+            size_t len;
+            const char *label = lua_tolstring(L, -1, &len);
+            memcpy(label_ptr, label, len);
+            label_ptr[len] = '\0';
+            items[i - 1].label = label_ptr;
+            label_ptr += len + 1;
+        } else {
+            items[i - 1].label = NULL;
+        }
         lua_pop(L, 1);
 
-        lua_getfield(L, item_idx, "enabled");
-        items[i - 1].enabled = lua_toboolean(L, -1) ? 1 : 0;
+        wt_lua_rawgetfield(L, item_idx, "enabled");
+        if (lua_isnil(L, -1))
+            items[i - 1].enabled = 1;  /* default true */
+        else
+            items[i - 1].enabled = lua_toboolean(L, -1) ? 1 : 0;
         lua_pop(L, 1);
 
-        lua_getfield(L, item_idx, "checked");
-        items[i - 1].checked = lua_toboolean(L, -1) ? 1 : 0;
+        wt_lua_rawgetfield(L, item_idx, "checked");
+        if (lua_isnil(L, -1))
+            items[i - 1].checked = 0;  /* default false */
+        else
+            items[i - 1].checked = lua_toboolean(L, -1) ? 1 : 0;
         lua_pop(L, 1);
 
-        /* item table intentionally left on the stack */
+        lua_pop(L, 1);  /* pop item table */
     }
 
+    /* Pass 3: call native and clean up. */
     int ok = wt_set_menu(ud->tray, items, count);
     free(items);
-
-    /* Pop all item tables */
-    lua_pop(L, (int)count);
+    free(label_buf);
 
     if (!ok)
         return wt_lua_push_error(L, "wt_set_menu failed");
@@ -277,8 +375,12 @@ static int wt_l_poll(lua_State *L) {
     lua_wintray_t *ud = wt_lua_checktray(L, 1);
     int timeout_ms = 0;
 
-    if (!lua_isnoneornil(L, 2))
-        timeout_ms = (int)luaL_checkinteger(L, 2);
+    if (!lua_isnoneornil(L, 2)) {
+        lua_Integer timeout_val = luaL_checkinteger(L, 2);
+        if (timeout_val < -1 || timeout_val > INT_MAX)
+            return luaL_error(L, "timeout_ms out of range [-1, %d]", INT_MAX);
+        timeout_ms = (int)timeout_val;
+    }
 
     wt_event event;
     int result = wt_poll(ud->tray, timeout_ms, &event);
@@ -318,6 +420,8 @@ static int wt_l_poll(lua_State *L) {
     return 1;
 }
 
+/* close() is a public method: validates its argument via luaL_checkudata
+ * and is idempotent. Also registered as __close on Lua 5.4+. */
 static int wt_l_close(lua_State *L) {
     lua_wintray_t *ud =
         (lua_wintray_t *)luaL_checkudata(L, 1, WINTRAY_METATABLE);
@@ -330,10 +434,11 @@ static int wt_l_close(lua_State *L) {
     return 1;
 }
 
+/* __gc must never raise: use lua_touserdata which returns NULL on
+ * type mismatch instead of calling luaL_error. */
 static int wt_l_gc(lua_State *L) {
-    lua_wintray_t *ud =
-        (lua_wintray_t *)luaL_checkudata(L, 1, WINTRAY_METATABLE);
-    if (!ud->closed && ud->tray != NULL) {
+    lua_wintray_t *ud = (lua_wintray_t *)lua_touserdata(L, 1);
+    if (ud != NULL && !ud->closed && ud->tray != NULL) {
         wt_destroy(ud->tray);
         ud->tray = NULL;
         ud->closed = 1;
@@ -384,7 +489,7 @@ int luaopen_wintray(lua_State *L) {
         /* Register methods into the metatable. */
         luaL_setfuncs(L, wt_tray_methods, 0);
 
-        /* Garbage collection. */
+        /* Garbage collection: never raises. */
         lua_pushcfunction(L, wt_l_gc);
         lua_setfield(L, -2, "__gc");
 
