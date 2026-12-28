@@ -33,14 +33,18 @@
 #include <string.h>
 #include <stdio.h>
 
-/* This SDK does not export the V3 size macro; it is the struct size as of
- * Vista (through guidItem, i.e. up to but not including hBalloonIcon). */
-#ifndef NOTIFYICONDATAV3_SIZE
-#define NOTIFYICONDATAV3_SIZE (FIELD_OFFSET(NOTIFYICONDATAW, hBalloonIcon))
+/* Struct size as of Vista (through guidItem, up to hBalloonIcon);
+ * some shells want this size for NIM_SETVERSION. */
+#ifndef NOTIFYICONDATAW_V3_SIZE
+#define NOTIFYICONDATAW_V3_SIZE (FIELD_OFFSET(NOTIFYICONDATAW, hBalloonIcon))
 #endif
 
 #define WT_QUEUE_CAP 128
 #define WT_UID 1
+/* Mouse callbacks can arrive as a specific button message plus a generic
+ * one (NIN_SELECT / WM_CONTEXTMENU) for the same click; events within
+ * this window are treated as duplicates. */
+#define WT_DEDUP_MS 400
 
 typedef struct {
     UINT id;          /* 0 => separator */
@@ -68,6 +72,11 @@ struct wt_tray {
     wt_event queue[WT_QUEUE_CAP];
     size_t q_head;
     size_t q_count;
+    /* Duplicate-suppression state for mouse callbacks (see WT_DEDUP_MS). */
+    DWORD last_lclick;
+    int has_lclick;
+    DWORD last_rclick;
+    int has_rclick;
 };
 
 static wchar_t g_class_name[] = L"lua-wintray-core-window";
@@ -106,19 +115,19 @@ static int check_tray(const wt_tray *t) {
     return 1;
 }
 
-/* UTF-8 -> UTF-16. Returns NULL on invalid input or OOM. */
+/* UTF-8 -> UTF-16, strictly: invalid UTF-8 is an error, never silently
+ * replaced. Returns NULL on invalid input or OOM. */
 static wchar_t *utf8_to_wide(const char *utf8) {
     int needed;
     wchar_t *wide;
     if (!utf8) return NULL;
     needed = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
                                  utf8, -1, NULL, 0);
-    if (needed <= 0)
-        needed = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
     if (needed <= 0) return NULL;
     wide = (wchar_t *)malloc((size_t)needed * sizeof(wchar_t));
     if (!wide) return NULL;
-    if (MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wide, needed) <= 0) {
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                            utf8, -1, wide, needed) <= 0) {
         free(wide);
         return NULL;
     }
@@ -172,9 +181,11 @@ static void fill_notify_data(const wt_tray *t, NOTIFYICONDATAW *nfd,
     }
 }
 
+static void tray_set_version(wt_tray *t);
+
 static int shell_add(wt_tray *t) {
     NOTIFYICONDATAW nfd;
-    fill_notify_data(t, &nfd, NIF_MESSAGE | NIF_ICON | NIF_TIP);
+    fill_notify_data(t, &nfd, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
     nfd.uCallbackMessage = t->callback_msg;
     nfd.hIcon = t->icon;
     copy_wide(nfd.szTip, ARRAYSIZE(nfd.szTip), t->tooltip);
@@ -183,7 +194,7 @@ static int shell_add(wt_tray *t) {
 
 static int shell_modify_all(wt_tray *t) {
     NOTIFYICONDATAW nfd;
-    fill_notify_data(t, &nfd, NIF_MESSAGE | NIF_ICON | NIF_TIP);
+    fill_notify_data(t, &nfd, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
     nfd.uCallbackMessage = t->callback_msg;
     nfd.hIcon = t->icon;
     copy_wide(nfd.szTip, ARRAYSIZE(nfd.szTip), t->tooltip);
@@ -191,7 +202,14 @@ static int shell_modify_all(wt_tray *t) {
 }
 
 static int tray_add(wt_tray *t) {
-    if (shell_add(t)) { t->visible = 1; return 1; }
+    if (shell_add(t)) {
+        t->visible = 1;
+        /* The shell drops the version on delete/re-add cycles, so every
+         * successful ADD (create, visibility restore, TaskbarCreated)
+         * must be followed by NIM_SETVERSION. */
+        tray_set_version(t);
+        return 1;
+    }
     set_error_os("Shell_NotifyIconW(NIM_ADD)");
     return 0;
 }
@@ -207,22 +225,25 @@ static int tray_delete(wt_tray *t) {
     return 1;
 }
 
-/* Version 4 changes the callback LPARAM layout and balloon behavior.
- * Some combinations require the V3 struct size for NIM_SETVERSION, so
- * retry with it; failure is non-fatal (legacy LPARAM decoding is used). */
+/* Version 4 changes the callback layout (wParam anchor coords, NIN_*
+ * and WM_CONTEXTMENU codes) and balloon behavior. Some shells require
+ * the V3 struct size for NIM_SETVERSION, so retry with it; failure is
+ * non-fatal (legacy callback decoding is used). Must be called after
+ * every successful NIM_ADD. */
 static void tray_set_version(wt_tray *t) {
     NOTIFYICONDATAW nfd;
     fill_notify_data(t, &nfd, 0);
     nfd.uVersion = NOTIFYICON_VERSION_4;
     if (Shell_NotifyIconW(NIM_SETVERSION, &nfd)) { t->version4 = 1; return; }
-    nfd.cbSize = NOTIFYICONDATAV3_SIZE;
+    nfd.cbSize = NOTIFYICONDATAW_V3_SIZE;
     if (Shell_NotifyIconW(NIM_SETVERSION, &nfd)) { t->version4 = 1; return; }
     t->version4 = 0;
 }
 
-/* Load an icon file (or an .exe/.dll icon resource). NULL/empty path
+/* Load an icon file (or an .exe/.dll icon resource). A NULL/empty path
  * yields the shared system application icon, which must never be
- * DestroyIcon'ed. */
+ * DestroyIcon'ed. An explicit path that cannot be loaded returns NULL
+ * so the caller can fail instead of silently showing a default icon. */
 static HICON load_icon(const wchar_t *path, int *owned) {
     HICON icon;
     *owned = 0;
@@ -232,8 +253,10 @@ static HICON load_icon(const wchar_t *path, int *owned) {
                              LR_LOADFROMFILE | LR_DEFAULTSIZE);
     if (icon) { *owned = 1; return icon; }
     icon = ExtractIconW(GetModuleHandleW(NULL), path, 0);
-    if (icon) { *owned = 1; return icon; }
-    return LoadIconW(NULL, IDI_APPLICATION);
+    /* ExtractIconW can return the sentinel value 1 instead of a real
+     * HICON; only handles greater than 1 are valid. */
+    if (icon && (ULONG_PTR)icon > 1) { *owned = 1; return icon; }
+    return NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -271,7 +294,15 @@ static void show_context_menu(wt_tray *t, int x, int y) {
     command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
                              x, y, 0, t->hwnd, NULL);
     DestroyMenu(menu);
-    /* Return focus to whatever owned it before the popup came up. */
+    /* Documented epilogue after tracking a popup: flush with WM_NULL,
+     * then let the shell rebalance focus (NIM_SETFOCUS), and finally
+     * return focus to whatever owned it before the popup came up. */
+    PostMessageW(t->hwnd, WM_NULL, 0, 0);
+    {
+        NOTIFYICONDATAW nfd;
+        fill_notify_data(t, &nfd, 0);
+        Shell_NotifyIconW(NIM_SETFOCUS, &nfd);
+    }
     if (previous && previous != t->hwnd)
         SetForegroundWindow(previous);
     if (command != 0)
@@ -281,32 +312,60 @@ static void show_context_menu(wt_tray *t, int x, int y) {
 /* ------------------------------------------------------------------ */
 /* WndProc: only enqueues events, never calls into a scripting host   */
 
+/* Returns nonzero when the click duplicates one already handled within
+ * WT_DEDUP_MS (the shell reports one click as both a specific button
+ * message and a generic NIN_SELECT / WM_CONTEXTMENU code). */
+static int dedup_mouse(wt_tray *t, int context) {
+    DWORD now = GetTickCount();
+    DWORD *last = context ? &t->last_rclick : &t->last_lclick;
+    int *has = context ? &t->has_rclick : &t->has_lclick;
+    if (*has && (now - *last) < WT_DEDUP_MS) return 1;
+    *last = now;
+    *has = 1;
+    return 0;
+}
+
 static void on_tray_callback(wt_tray *t, WPARAM wparam, LPARAM lparam) {
     UINT icon_id;
-    UINT mouse_message;
-    POINT point;
+    UINT code;
+    int x;
+    int y;
     if (t->version4) {
-        /* VERSION_4 packs the mouse message in LOWORD(lParam) and the
-         * icon id in HIWORD(lParam); wParam is unused. */
-        mouse_message = (UINT)LOWORD(lparam);
+        /* VERSION_4 layout: wParam holds the signed anchor coordinates,
+         * LOWORD(lParam) the event code (mouse message, NIN_SELECT,
+         * NIN_KEYSELECT or WM_CONTEXTMENU), HIWORD(lParam) the icon id. */
+        code = (UINT)LOWORD(lparam);
         icon_id = (UINT)HIWORD(lparam);
+        x = GET_X_LPARAM(wparam);
+        y = GET_Y_LPARAM(wparam);
     } else {
-        mouse_message = (UINT)lparam;
+        POINT point;
+        code = (UINT)lparam;
         icon_id = (UINT)wparam;
+        point.x = GET_X_LPARAM(GetMessagePos());
+        point.y = GET_Y_LPARAM(GetMessagePos());
+        x = point.x;
+        y = point.y;
     }
-    point.x = GET_X_LPARAM(GetMessagePos());
-    point.y = GET_Y_LPARAM(GetMessagePos());
-    switch (mouse_message) {
+    switch (code) {
     case WM_LBUTTONUP:
-        queue_push(t, WT_EVENT_ACTIVATE, (int)icon_id, point.x, point.y);
+    case NIN_SELECT:
+        if (!dedup_mouse(t, 0))
+            queue_push(t, WT_EVENT_ACTIVATE, (int)icon_id, x, y);
+        break;
+    case NIN_KEYSELECT:
+        /* Keyboard activation of the focused icon; no mouse twin. */
+        queue_push(t, WT_EVENT_ACTIVATE, (int)icon_id, x, y);
         break;
     case WM_LBUTTONDBLCLK:
-        queue_push(t, WT_EVENT_DOUBLE_CLICK, (int)icon_id,
-                   point.x, point.y);
+        queue_push(t, WT_EVENT_DOUBLE_CLICK, (int)icon_id, x, y);
         break;
     case WM_RBUTTONUP:
-        queue_push(t, WT_EVENT_CONTEXT, (int)icon_id, point.x, point.y);
-        show_context_menu(t, point.x, point.y);
+    case WM_CONTEXTMENU:
+        if (!dedup_mouse(t, 1)) {
+            queue_push(t, WT_EVENT_CONTEXT, (int)icon_id, x, y);
+            show_context_menu(t, x, y);
+        }
         break;
     default:
         break;
@@ -327,10 +386,13 @@ static LRESULT CALLBACK wt_wnd_proc(HWND hwnd, UINT message,
         return 0;
     }
     if (message == t->taskbar_created_msg) {
-        /* Explorer restarted and forgot the icon: re-add it quietly and
-         * let the host know so it can refresh owned resources. */
-        if (t->visible && !shell_add(t))
-            shell_modify_all(t);
+        /* Explorer restarted and forgot the icon: re-add it quietly
+         * (restoring the version, which the shell drops) and let the
+         * host know so it can refresh owned resources. */
+        if (t->visible) {
+            if (shell_add(t) || shell_modify_all(t))
+                tray_set_version(t);
+        }
         queue_push(t, WT_EVENT_TASKBAR_CREATED, 0, 0, 0);
         return 0;
     }
@@ -434,7 +496,8 @@ wt_tray *wt_create(const char *tooltip, const char *icon_path,
     }
     t->icon = load_icon(t->icon_path, &t->icon_owned);
     if (!t->icon) {
-        set_error_os("load icon");
+        set_error("icon path could not be loaded; refusing to silently "
+                  "use the default icon");
         DestroyWindow(t->hwnd);
         release_class();
         free_fields(t);
@@ -448,7 +511,6 @@ wt_tray *wt_create(const char *tooltip, const char *icon_path,
         free(t);
         return NULL;
     }
-    tray_set_version(t);
     return t;
 }
 
@@ -483,7 +545,8 @@ int wt_set_icon(wt_tray *t, const char *icon_path) {
     icon = load_icon(wide, &owned);
     if (!icon) {
         free(wide);
-        set_error_os("load icon");
+        set_error("icon path could not be loaded; refusing to silently "
+                  "use the default icon");
         return 0;
     }
     if (t->visible) {
@@ -564,10 +627,9 @@ int wt_notify(wt_tray *t, const char *title, const char *body) {
     fill_notify_data(t, &nfd, NIF_INFO);
     copy_wide(nfd.szInfo, ARRAYSIZE(nfd.szInfo), wbody);
     copy_wide(nfd.szInfoTitle, ARRAYSIZE(nfd.szInfoTitle), wtitle);
-    nfd.uTimeout = 4000; /* ms; shell clamps to its own limits */
-    nfd.dwInfoFlags = NIIF_INFO;
-    /* Balloon notifications are shown by the shell without stealing
-     * foreground focus. */
+    /* Honor the user's quiet hours / focus settings; the shell picks
+     * the display duration (uTimeout is deprecated). */
+    nfd.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME;
     ok = Shell_NotifyIconW(NIM_MODIFY, &nfd) != 0;
     free(wtitle);
     free(wbody);
@@ -575,20 +637,39 @@ int wt_notify(wt_tray *t, const char *title, const char *body) {
     return 1;
 }
 
+/* Peeks the next message for this tray without removing it. PeekMessage
+ * can surface WM_QUIT (a thread message) even with an HWND filter, and
+ * it must never be consumed here: if it is next, return -1 and leave it
+ * queued for the host's own message loop.
+ * Returns 1 = message pending, 0 = none for this tray, -1 = WM_QUIT. */
+static int poll_peek(wt_tray *t, MSG *msg) {
+    if (!PeekMessageW(msg, t->hwnd, 0, 0, PM_NOREMOVE)) return 0;
+    if (msg->message == WM_QUIT) {
+        set_error("WM_QUIT is next in queue; leaving it for the host "
+                  "message loop");
+        return -1;
+    }
+    return 1;
+}
+
 int wt_poll(wt_tray *t, int timeout_ms, wt_event *event) {
     MSG msg;
     DWORD start;
+    int r;
     clear_error();
     if (!event) { set_error("null event pointer"); return -1; }
     if (!check_tray(t)) return -1;
     if (queue_pop(t, event)) return 1;
     if (timeout_ms == 0) {
-        while (PeekMessageW(&msg, t->hwnd, 0, 0, PM_REMOVE)) {
+        for (;;) {
+            r = poll_peek(t, &msg);
+            if (r < 0) return -1;
+            if (r == 0) return 0;
+            PeekMessageW(&msg, t->hwnd, 0, 0, PM_REMOVE);
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (queue_pop(t, event)) return 1;
         }
-        return 0;
     }
     start = GetTickCount();
     for (;;) {
@@ -599,10 +680,13 @@ int wt_poll(wt_tray *t, int timeout_ms, wt_event *event) {
             wait = (DWORD)timeout_ms - elapsed;
         }
         MsgWaitForMultipleObjects(0, NULL, FALSE, wait, QS_ALLINPUT);
-        /* The HWND filter restricts the pump to this tray's window.
-         * WM_QUIT is a thread message (hwnd NULL) and is never
-         * retrieved here, so the host keeps it. */
-        while (PeekMessageW(&msg, t->hwnd, 0, 0, PM_REMOVE)) {
+        /* The HWND filter restricts the pump to this tray's window;
+         * poll_peek additionally guarantees WM_QUIT is never removed. */
+        for (;;) {
+            r = poll_peek(t, &msg);
+            if (r < 0) return -1;
+            if (r == 0) break;
+            PeekMessageW(&msg, t->hwnd, 0, 0, PM_REMOVE);
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
             if (queue_pop(t, event)) return 1;
