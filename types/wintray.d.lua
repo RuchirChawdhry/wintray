@@ -1,0 +1,50 @@
+---@meta
+
+---Event types emitted by poll().
+---@alias wintray.EventType
+---| "activate"          # Left-click / activation
+---| "context"           # Right-click / context menu request
+---| "double_click"      # Double-click
+---| "menu"              # A menu item was selected (see `id`)
+---| "taskbar_created"   # Explorer restarted; tray should re-register
+
+---An event returned by tray:poll().
+---@class wintray.Event
+---@field type wintray.EventType
+---@field id integer   # Menu command id (for "menu" events); otherwise 0
+---@field x integer    # Cursor x at event time
+---@field y integer    # Cursor y at event time
+
+---A single menu item for tray:set_menu().
+---@class wintray.MenuItem
+---@field id integer      # Positive unique command id; 0 is a separator
+---@field label string    # UTF-8 label text (no embedded NUL)
+---@field enabled boolean # Whether the item is selectable
+---@field checked boolean # Whether the item shows a checkmark
+
+---Options accepted by wintray.new().
+---@class wintray.Opts
+---@field tooltip string?  # Initial tooltip text (UTF-8, no embedded NUL)
+---@field icon string?     # Icon file path; empty/NIL uses system default
+---@field guid string?     # Stable application-owned GUID string
+
+---A system tray icon. Create with wintray.new().
+---@class wintray.Tray
+---@field set_tooltip fun(self: wintray.Tray, tooltip: string): boolean|nil, string?
+---@field set_icon fun(self: wintray.Tray, icon_path: string): boolean|nil, string?
+---@field set_visible fun(self: wintray.Tray, visible: boolean): boolean|nil, string?
+---@field set_menu fun(self: wintray.Tray, items: wintray.MenuItem[]): boolean|nil, string?
+---@field notify fun(self: wintray.Tray, title: string, body: string): boolean|nil, string?
+---@field poll fun(self: wintray.Tray, timeout_ms: integer?): wintray.Event|nil, string?
+---@field close fun(self: wintray.Tray): boolean
+
+local wintray = {}
+
+---Create a new system tray icon.
+---@param opts wintray.Opts? # Optional initial configuration
+---@return wintray.Tray|nil tray # The tray userdata, or nil on failure
+---@return string? err # Error message when tray is nil
+---@overload fun(): wintray.Tray|nil, string?
+function wintray.new(opts) end
+
+return wintray
