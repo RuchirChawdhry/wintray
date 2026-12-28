@@ -7,12 +7,18 @@
  * Error model:
  *   - Native failures (wt_* returns 0 or -1) -> return nil, error_string
  *   - Validation errors (wrong type, embedded NUL, closed tray,
- *     out-of-range values, duplicate IDs)
+ *     out-of-range values, duplicate IDs, non-string arguments)
  *     -> conventional Lua error via luaL_error / luaL_argcheck
  *
  * The binding never calls into the Lua VM from WndProc and never exits
- * the host process. All string arguments are validated to reject
- * embedded NUL bytes.
+ * the host process. All string arguments are strictly type-checked
+ * (lua_type == LUA_TSTRING) to reject number coercion and embedded NUL
+ * bytes.
+ *
+ * Thread affinity: all tray operations including close() and __gc must
+ * be called from the thread that created the tray. wt_destroy returns
+ * 0 on wrong thread / reentrant call / DestroyWindow failure; close()
+ * surfaces this as nil,error and retains the handle for retry.
  */
 #include <string.h>
 #include <stdlib.h>
@@ -76,10 +82,15 @@ typedef struct {
 /* Helpers                                                             */
 /* ------------------------------------------------------------------ */
 
-/* Check a string argument and reject embedded NUL bytes.
- * Raises a Lua error on failure (conventional Lua validation). */
+/* Strict string check: reject non-string types (no number coercion,
+ * which would create unanchored temporary strings). Also reject
+ * embedded NUL bytes. Raises a Lua error on failure. */
 static const char *wt_lua_checkstring(lua_State *L, int idx, size_t *len) {
-    const char *s = luaL_checklstring(L, idx, len);
+    if (lua_type(L, idx) != LUA_TSTRING) {
+        luaL_error(L, "string expected, got %s",
+                   lua_typename(L, lua_type(L, idx)));
+    }
+    const char *s = lua_tolstring(L, idx, len);
     luaL_argcheck(L, strlen(s) == *len, idx, "string contains embedded NUL");
     return s;
 }
@@ -106,6 +117,21 @@ static void wt_lua_rawgetfield(lua_State *L, int tidx, const char *key) {
     tidx = lua_absindex(L, tidx);
     lua_pushstring(L, key);
     lua_rawget(L, tidx);
+}
+
+/* Safe metatable check: returns 1 if the value at `idx` is a userdata
+ * whose metatable is exactly WINTRAY_METATABLE. Never raises.
+ * Portable to Lua 5.1 (uses only lua_type, lua_getmetatable,
+ * luaL_getmetatable, lua_rawequal). */
+static int wt_lua_istray(lua_State *L, int idx) {
+    if (lua_type(L, idx) != LUA_TUSERDATA)
+        return 0;
+    if (!lua_getmetatable(L, idx))
+        return 0;
+    luaL_getmetatable(L, WINTRAY_METATABLE);
+    int match = lua_rawequal(L, -1, -2);
+    lua_pop(L, 2);  /* pop both metatables */
+    return match;
 }
 
 /* ------------------------------------------------------------------ */
@@ -238,18 +264,23 @@ static int wt_l_set_menu(lua_State *L) {
         }
 
         /* label: required for non-separator (id>0), optional for
-         * separator (id==0). If present, must be a NUL-free string. */
+         * separator (id==0). If present, must be a strict string
+         * (no number coercion) without embedded NUL. */
         wt_lua_rawgetfield(L, item_idx, "label");
         if (ids[i - 1] == 0) {
             if (!lua_isnil(L, -1)) {
+                if (lua_type(L, -1) != LUA_TSTRING)
+                    return luaL_error(L, "label must be a string");
                 size_t len;
-                const char *label = luaL_checklstring(L, -1, &len);
+                const char *label = lua_tolstring(L, -1, &len);
                 luaL_argcheck(L, strlen(label) == len, -1,
                               "label contains embedded NUL");
             }
         } else {
+            if (lua_type(L, -1) != LUA_TSTRING)
+                return luaL_error(L, "label must be a string");
             size_t len;
-            const char *label = luaL_checklstring(L, -1, &len);
+            const char *label = lua_tolstring(L, -1, &len);
             luaL_argcheck(L, strlen(label) == len, -1,
                           "label contains embedded NUL");
         }
@@ -420,26 +451,45 @@ static int wt_l_poll(lua_State *L) {
     return 1;
 }
 
-/* close() is a public method: validates its argument via luaL_checkudata
- * and is idempotent. Also registered as __close on Lua 5.4+. */
+/* close() is a public method. Validates its argument via
+ * luaL_checkudata. On wt_destroy failure (wrong thread, reentrant,
+ * or DestroyWindow failure) returns nil,error and RETAINS the handle
+ * so the user can retry from the correct thread. Idempotent: calling
+ * close() on an already-closed tray returns true. */
 static int wt_l_close(lua_State *L) {
     lua_wintray_t *ud =
         (lua_wintray_t *)luaL_checkudata(L, 1, WINTRAY_METATABLE);
-    if (!ud->closed && ud->tray != NULL) {
-        wt_destroy(ud->tray);
+
+    if (ud->closed || ud->tray == NULL) {
+        lua_pushboolean(L, 1);  /* already closed: idempotent success */
+        return 1;
+    }
+
+    int result = wt_destroy(ud->tray);
+    if (result) {
         ud->tray = NULL;
         ud->closed = 1;
+        lua_pushboolean(L, 1);
+        return 1;
     }
-    lua_pushboolean(L, 1);
-    return 1;
+
+    /* Destroy failed: retain handle for retry. */
+    return wt_lua_push_error(L, "wt_destroy failed");
 }
 
-/* __gc must never raise: use lua_touserdata which returns NULL on
- * type mismatch instead of calling luaL_error. */
+/* __gc must never raise and must never treat arbitrary userdata as a
+ * tray. Uses wt_lua_istray (safe metatable comparison via
+ * lua_rawequal, portable to Lua 5.1) instead of luaL_checkudata.
+ * Best-effort destroy: if wt_destroy fails (wrong thread), the native
+ * resources may leak, but __gc cannot report errors. Users must call
+ * close() explicitly from the owner thread for reliable cleanup. */
 static int wt_l_gc(lua_State *L) {
+    if (!wt_lua_istray(L, 1))
+        return 0;
+
     lua_wintray_t *ud = (lua_wintray_t *)lua_touserdata(L, 1);
     if (ud != NULL && !ud->closed && ud->tray != NULL) {
-        wt_destroy(ud->tray);
+        wt_destroy(ud->tray);  /* best-effort; result ignored in __gc */
         ud->tray = NULL;
         ud->closed = 1;
     }
@@ -447,9 +497,13 @@ static int wt_l_gc(lua_State *L) {
 }
 
 static int wt_l_tostring(lua_State *L) {
-    lua_wintray_t *ud =
-        (lua_wintray_t *)luaL_checkudata(L, 1, WINTRAY_METATABLE);
-    if (ud->closed || ud->tray == NULL)
+    if (!wt_lua_istray(L, 1)) {
+        lua_pushliteral(L, "wintray.tray: (not a tray)");
+        return 1;
+    }
+
+    lua_wintray_t *ud = (lua_wintray_t *)lua_touserdata(L, 1);
+    if (ud == NULL || ud->closed || ud->tray == NULL)
         lua_pushliteral(L, "wintray.tray: closed");
     else
         lua_pushfstring(L, "wintray.tray: %p", (void *)ud->tray);
@@ -489,13 +543,19 @@ int luaopen_wintray(lua_State *L) {
         /* Register methods into the metatable. */
         luaL_setfuncs(L, wt_tray_methods, 0);
 
-        /* Garbage collection: never raises. */
+        /* Garbage collection: never raises, safe metatable check. */
         lua_pushcfunction(L, wt_l_gc);
         lua_setfield(L, -2, "__gc");
 
-        /* String representation. */
+        /* String representation: also safe metatable check. */
         lua_pushcfunction(L, wt_l_tostring);
         lua_setfield(L, -2, "__tostring");
+
+        /* Lock the metatable: getmetatable() returns false instead
+         * of the table, preventing users from inspecting or
+         * replacing it. */
+        lua_pushboolean(L, 0);
+        lua_setfield(L, -2, "__metatable");
 
 #if LUA_VERSION_NUM >= 504
         /* Lua 5.4+ to-be-closed support. */

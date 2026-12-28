@@ -29,6 +29,10 @@
 ---@field guid string?     # Stable application-owned GUID string
 
 ---A system tray icon. Create with wintray.new().
+---Thread-affine: ALL operations including close() and __gc must be
+---called from the thread that created the tray. Calling from another
+---thread will fail (wt_destroy returns 0). Use close() explicitly for
+---reliable cleanup; __gc is best-effort only.
 ---@class wintray.Tray
 ---@field set_tooltip fun(self: wintray.Tray, tooltip: string): boolean|nil, string?
 ---@field set_icon fun(self: wintray.Tray, icon_path: string): boolean|nil, string?
@@ -36,7 +40,11 @@
 ---@field set_menu fun(self: wintray.Tray, items: wintray.MenuItem[]): boolean|nil, string?
 ---@field notify fun(self: wintray.Tray, title: string, body: string): boolean|nil, string?
 ---@field poll fun(self: wintray.Tray, timeout_ms: integer?): wintray.Event|nil, string?
----@field close fun(self: wintray.Tray): boolean
+---@field close fun(self: wintray.Tray): boolean|nil, string?
+---        # true on success. nil,error on destroy failure (wrong
+---        # thread, reentrant, or DestroyWindow failure); handle is
+---        # retained so close() can be retried. Idempotent: returns
+---        # true if already closed.
 
 local wintray = {}
 
