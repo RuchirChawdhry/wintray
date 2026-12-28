@@ -78,12 +78,13 @@ assert(ev == nil or type(ev) == "table", "poll(0) returned " .. type(ev))
 print("ok - poll(0) non-blocking"
   .. (ev and (" (event type=" .. tostring(ev.type) .. ")") or " (no event)"))
 
--- balloon notification: must not raise and must not report failure.
+-- balloon notification: must not raise and must report success
+-- (binding returns true on success, nil+err on native failure).
 local ok_notify, res_notify = pcall(function()
   return tray:notify("wintray smoke", "notification body")
 end)
 assert(ok_notify, "notify raised: " .. tostring(res_notify))
-assert(res_notify ~= false, "notify returned false")
+assert(res_notify == true, "notify failed: " .. tostring(res_notify))
 print("ok - notify")
 
 -- close is idempotent: the second call must not raise.

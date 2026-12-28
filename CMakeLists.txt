@@ -43,11 +43,13 @@ endforeach()
 
 # Shared Lua runtime: lua54.dll. The wintray module and the standalone
 # interpreter both link against this same DLL (one matching runtime).
-# LUA_BUILD_AS_DLL + LUA_CORE/LUA_LIB make luaconf.h export the API.
+# LUA_BUILD_AS_DLL makes luaconf.h export the API; every Lua core/lib
+# source file defines LUA_CORE or LUA_LIB itself, so no further
+# definitions are needed.
 add_library(lua54 SHARED ${LUA_ALL_SOURCES})
 target_include_directories(lua54 PUBLIC "${LUA_SRC_DIR}")
 target_compile_definitions(lua54 PRIVATE
-    LUA_BUILD_AS_DLL LUA_CORE LUA_LIB _CRT_SECURE_NO_WARNINGS)
+    LUA_BUILD_AS_DLL _CRT_SECURE_NO_WARNINGS)
 
 # Static Lua runtime for fully static embedded hosts.
 add_library(lua54_static STATIC ${LUA_ALL_SOURCES})
@@ -68,17 +70,21 @@ set(WINTRAY_AVAILABLE OFF)
 # Windows system libraries the native core needs, linked explicitly:
 # shell32 (Shell_NotifyIcon), user32 (window/messages), ole32, gdi32 (icons).
 set(WINTRAY_WIN32_LIBS shell32 user32 ole32 gdi32)
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
-   AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_lua.c")
+# Directory holding wintray_core.c/wintray_lua.c (default: src/). Can be
+# overridden to build against read-only source copies (integration testing).
+set(WINTRAY_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src" CACHE PATH
+    "Directory containing wintray_core.c and wintray_lua.c")
+if(EXISTS "${WINTRAY_SRC_DIR}/wintray_core.c"
+   AND EXISTS "${WINTRAY_SRC_DIR}/wintray_lua.c")
     set(WINTRAY_AVAILABLE ON)
 
     # Dynamic module: wintray.dll linked to the same lua54.dll as the
     # interpreter. require("wintray") loads it and calls luaopen_wintray.
     # The module contains no Lua runtime of its own.
     add_library(wintray SHARED
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_lua.c")
-    target_include_directories(wintray PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        "${WINTRAY_SRC_DIR}/wintray_core.c"
+        "${WINTRAY_SRC_DIR}/wintray_lua.c")
+    target_include_directories(wintray PRIVATE "${WINTRAY_SRC_DIR}")
     target_link_libraries(wintray PRIVATE lua54 ${WINTRAY_WIN32_LIBS})
     # Safety net so luaopen_wintray is exported even if the binding does not
     # declare it with __declspec(dllexport) itself.
@@ -90,9 +96,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
     option(WINTRAY_HOST_STATIC_LUA
         "Link embedded hosts against static Lua instead of lua54.dll" OFF)
     add_library(wintray_static STATIC
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_lua.c")
-    target_include_directories(wintray_static PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        "${WINTRAY_SRC_DIR}/wintray_core.c"
+        "${WINTRAY_SRC_DIR}/wintray_lua.c")
+    target_include_directories(wintray_static PUBLIC "${WINTRAY_SRC_DIR}")
     if(WINTRAY_HOST_STATIC_LUA)
         target_link_libraries(wintray_static PUBLIC lua54_static ${WINTRAY_WIN32_LIBS})
     else()
@@ -100,9 +106,10 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
     endif()
 else()
     message(WARNING
-        "src/wintray_core.c and/or src/wintray_lua.c not present; skipping "
-        "wintray module targets and tray smoke tests until the native "
-        "sources land. Lua and the interpreter are still built.")
+        "wintray_core.c and/or wintray_lua.c not present in "
+        "${WINTRAY_SRC_DIR}; skipping wintray module targets and tray "
+        "smoke tests until the native sources land. Lua and the "
+        "interpreter are still built.")
 endif()
 
 # ---------------------------------------------------------------------------

@@ -6,11 +6,18 @@
  * then verifies the host keeps executing: the Lua state remains usable after
  * the script and the Win32 message loop keeps dispatching.
  *
- * Queue preservation: while a tray icon is open, the host posts a message to
- * its own sentinel HWND and WM_QUIT to the thread queue. tray:poll(0) must
- * leave both queued; the host then drains them explicitly and confirms the
- * sentinel window actually received its message (no fake pass on an empty
- * queue). The foreground window is checked to be untouched throughout.
+ * Queue preservation, in two separate phases while a tray icon is open:
+ *   Phase A (sentinel): the host posts a message to its own sentinel HWND.
+ *     tray:poll(0) must leave it queued; the host then drains and dispatches
+ *     it, confirming the sentinel window received it exactly once.
+ *   Phase B (WM_QUIT): after the host drains all other queued work,
+ *     PostQuitMessage(17) is issued. A PM_NOREMOVE peek must return exactly
+ *     WM_QUIT with exit code 17 both before and after tray:poll(0); the host
+ *     then consumes it explicitly. Peeking unfiltered and asserting the
+ *     message and wParam avoids relying on filtered WM_QUIT retrieval.
+ * Every precheck asserts the message is actually queued first, so an empty
+ * queue can never produce a fake pass. The foreground window is checked to
+ * be untouched throughout.
  *
  * Usage: embedded_smoke [path-to-smoke.lua]
  * Exit code 0 = pass, 1 = fail.
@@ -26,6 +33,7 @@
 extern int luaopen_wintray(lua_State *L);
 
 #define WM_SENTINEL (WM_APP + 1)
+#define WM_QUIT_CODE 17
 
 static int g_failures = 0;
 static int g_sentinel_hits = 0;
@@ -60,6 +68,23 @@ static LRESULT CALLBACK SentinelWndProc(HWND hwnd, UINT msg,
     return DefWindowProc(hwnd, msg, wParam, lParam);
 }
 
+/* Host drain: dispatch everything queued for this thread. Returns the
+ * number of WM_QUIT messages seen (expected 0 outside phase B). */
+static int host_drain(void)
+{
+    MSG msg;
+    int quits = 0;
+    while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
+        if (msg.message == WM_QUIT) {
+            quits++;
+            continue;
+        }
+        TranslateMessage(&msg);
+        DispatchMessage(&msg);
+    }
+    return quits;
+}
+
 int main(int argc, char **argv)
 {
     const char *script = argc > 1 ? argv[1] : "tests/smoke.lua";
@@ -68,7 +93,6 @@ int main(int argc, char **argv)
     HWND sentinel = NULL;
     lua_State *L = NULL;
     MSG msg;
-    int quit_seen = 0;
 
     /* Host-owned sentinel window (not shown; never takes focus). */
     {
@@ -127,51 +151,60 @@ int main(int argc, char **argv)
         g_failures++;
     }
 
-    /* --- Queue preservation -------------------------------------------
-     * Open a tray, post a host window message and WM_QUIT, then let the
-     * tray poll(0). Neither host message may be consumed by the tray. */
+    /* Open a tray that stays open across both queue phases. */
     if (run_lua(L,
-            "_G.__tray = assert(wintray.new{tooltip = 'sentinel phase'})",
-            "sentinel-phase tray creation")) {
-        PostMessageW(sentinel, WM_SENTINEL, 111, 222);
-        PostQuitMessage(0);
+            "_G.__tray = assert(wintray.new{tooltip = 'queue phases'})",
+            "queue-phase tray creation")) {
 
-        /* Guard against a fake pass: both messages must actually be queued
-         * before the tray polls. */
+        /* --- Phase A: host-owned sentinel window message ---------------
+         * The tray must not consume messages addressed to other windows. */
+        PostMessageW(sentinel, WM_SENTINEL, 111, 222);
         check(PeekMessage(&msg, sentinel, WM_SENTINEL, WM_SENTINEL,
                           PM_NOREMOVE) != 0,
               "sentinel message queued before poll(0)");
-        check(PeekMessage(&msg, NULL, WM_QUIT, WM_QUIT, PM_NOREMOVE) != 0,
-              "WM_QUIT queued before poll(0)");
 
         run_lua(L,
                 "local e = __tray:poll(0);"
                 "assert(e == nil or type(e) == 'table')",
                 "tray:poll(0) during sentinel phase");
 
-        /* Both must still be queued after poll(0). */
         check(PeekMessage(&msg, sentinel, WM_SENTINEL, WM_SENTINEL,
                           PM_NOREMOVE) != 0,
               "sentinel message still queued after poll(0)");
-        check(PeekMessage(&msg, NULL, WM_QUIT, WM_QUIT, PM_NOREMOVE) != 0,
-              "WM_QUIT still queued after poll(0)");
 
-        /* Host explicitly drains: dispatch the window message to its own
-         * window, consume WM_QUIT deliberately. */
-        while (PeekMessage(&msg, NULL, 0, 0, PM_REMOVE)) {
-            if (msg.message == WM_QUIT) {
-                quit_seen = 1;
-                continue;
-            }
-            TranslateMessage(&msg);
-            DispatchMessage(&msg);
-        }
-        check(quit_seen == 1, "host consumed WM_QUIT explicitly");
+        /* Host explicitly drains: dispatch to its own window. */
+        check(host_drain() == 0, "no WM_QUIT during sentinel phase");
         check(g_sentinel_hits == 1,
-              "sentinel window received its dispatched message");
+              "sentinel window received its message exactly once");
 
-        run_lua(L, "if _G.__tray then _G.__tray:close() end",
-                "sentinel-phase tray close");
+        /* --- Phase B: WM_QUIT with a known exit code -------------------
+         * Drain all other queued work first so WM_QUIT is the only
+         * message in the queue when it is posted. */
+        check(host_drain() == 0, "queue clean before PostQuitMessage");
+        PostQuitMessage(WM_QUIT_CODE);
+
+        /* PM_NOREMOVE must surface exactly WM_QUIT with code 17. */
+        check(PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE) != 0
+              && msg.message == WM_QUIT && msg.wParam == WM_QUIT_CODE,
+              "WM_QUIT (code 17) queued before poll(0)");
+
+        run_lua(L,
+                "local e = __tray:poll(0);"
+                "assert(e == nil or type(e) == 'table')",
+                "tray:poll(0) during WM_QUIT phase");
+
+        /* The tray must leave WM_QUIT queued, code intact. */
+        check(PeekMessage(&msg, NULL, 0, 0, PM_NOREMOVE) != 0
+              && msg.message == WM_QUIT && msg.wParam == WM_QUIT_CODE,
+              "WM_QUIT (code 17) still queued after poll(0)");
+
+        /* Host explicitly consumes WM_QUIT. */
+        check(PeekMessage(&msg, NULL, 0, 0, PM_REMOVE) != 0
+              && msg.message == WM_QUIT && msg.wParam == WM_QUIT_CODE,
+              "host explicitly consumed WM_QUIT (code 17)");
+
+        run_lua(L, "if _G.__tray then __tray:close() end",
+                "queue-phase tray close");
     }
 
     lua_close(L);
