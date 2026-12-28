@@ -1,0 +1,10 @@
+.artifacts/
+build/
+out/
+*.obj
+*.dll
+*.lib
+*.exe
+*.pdb
+*.exp
+*.rock
