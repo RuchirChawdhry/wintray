@@ -1,5 +1,82 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
-
 # lua-wintray
 
-Created in [T3 Code](https://t3.codes).
+**Give your Lua scripts and Lua-powered applications a native Windows notification-area icon.** A small C extension wraps the supported Win32 tray API, and a Lua-facing userdata provides icon, tooltip, menu, notification and event handling. No GUI framework, LuaJIT FFI, or background Lua VM is required.
+
+## Build and test on Windows 11
+
+Requirements: MSVC Build Tools + Windows SDK, CMake 3.24+, and Go Task.
+
+```powershell
+task configure
+task build
+task test
+```
+
+The build pins and verifies Lua 5.4.9 from lua.org. The built 64-bit `wintray.dll` uses the same `lua54.dll` as the bundled test interpreter. This is a local development build, not yet a published LuaRocks package.
+
+## Quick start
+
+```lua
+local wintray = require("wintray")
+local tray = assert(wintray.new{tooltip = "My Lua app"})
+assert(tray:set_menu{
+  {id = 1, label = "Hello"},
+  {id = 0},
+  {id = 2, label = "Quit"},
+})
+
+while true do
+  local event, err = tray:poll(-1)
+  if err then
+    assert(tray:close())
+    error(err)
+  end
+  if event and event.type == "menu" and event.id == 2 then break end
+end
+
+assert(tray:close())
+```
+
+Run the complete example from the repository root:
+
+```powershell
+$env:LUA_CPATH_5_4 = "$PWD/build/Release/?.dll;;"
+./build/Release/lua.exe examples/tray.lua
+```
+
+The icon may appear under Windows' notification-area overflow caret. Right-click it to open the menu and choose Quit to remove the icon.
+
+## API
+
+| Method | Purpose |
+|---|---|
+| `wintray.new{tooltip, icon, guid}` | Create an icon; optional UTF-8 tooltip, icon file path, stable app-owned GUID |
+| `tray:set_tooltip(text)` | Update tooltip |
+| `tray:set_icon(path)` | Update icon; empty path selects default system icon |
+| `tray:set_visible(bool)` | Hide/show the tray icon |
+| `tray:set_menu(items)` | Set native menu entries (positive IDs; 0 is separator; enabled/checked optional) |
+| `tray:notify(title, body)` | Send a notification-area balloon through the shell, respecting quiet time |
+| `tray:poll(timeout_ms)` | Receive the next queued event; 0 is non-blocking, -1 waits |
+| `tray:close()` | Remove icon and release resources; safe to call twice on owner thread |
+
+Native failures return `nil, error_message`; invalid arguments raise Lua errors. Events carry `type`, `id`, and anchor `x/y`. Event types include activate, context, double_click, menu, and taskbar_created. LuaLS annotations are in `types/wintray.d.lua`.
+
+## Embedded Lua
+
+The module does not create a separate Lua state, and it never enters Lua from a native window callback. A C/C++ host can link the native implementation and register `luaopen_wintray` via `luaL_requiref`; a .NET host can load the matching Lua DLL, then let Lua's native-module loader require `wintray`. An existing GUI host should poll non-blockingly rather than blocking its own message loop. Create, operate, close and collect the tray on the same OS thread. Close explicitly before moving or destroying the host's Lua VM.
+
+- [Embedding guide](docs/embedding.md)
+- Native C host regression test: `tests/embedded_smoke.c`
+- .NET 10 host probe: `tests/embedded_dotnet/` (loads real Lua C exports; no additional NuGet libraries)
+
+Run the optional .NET test after building:
+
+```powershell
+dotnet run --project tests/embedded_dotnet/EmbedProbe.csproj -c Release -- "$PWD/build/Release/lua54.dll" "$PWD/build/Release"
+```
+
+A matching Lua ABI and architecture are essential. The Windows x64 PUC Lua 5.4.9 build is the first verified target; Lua 5.5 and LuaJIT require their own compatible builds and further verification. A sandboxed host must explicitly permit native modules.
+
+## Scope and status
+
+The current module uses real Windows notification-area icons and native menus (not a custom skin engine). It attempts to restore icons when Explorer broadcasts TaskbarCreated, and queues events rather than invoking Lua from a WindowProc. Interactive menu selection, high-DPI custom icon resources, Explorer restart, and other Lua runtime/architecture combinations require further manual verification. Balloon appearance is governed by Windows settings; a successful API call does not guarantee a notification is displayed.

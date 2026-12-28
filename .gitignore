@@ -8,3 +8,6 @@ out/
 *.pdb
 *.exp
 *.rock
+
+bin/
+obj/
