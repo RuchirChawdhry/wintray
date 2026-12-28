@@ -23,6 +23,9 @@
 #ifndef _UNICODE
 #define _UNICODE
 #endif
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0601 /* Vista+ APIs: SRW locks, NIF_SHOWTIP */
+#endif
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <windowsx.h>
@@ -77,11 +80,17 @@ struct wt_tray {
     int has_lclick;
     DWORD last_rclick;
     int has_rclick;
+    int in_popup;     /* nonzero while the context menu is being tracked */
 };
+
+static LRESULT CALLBACK wt_wnd_proc(HWND hwnd, UINT message,
+                                    WPARAM wparam, LPARAM lparam);
 
 static wchar_t g_class_name[] = L"lua-wintray-core-window";
 static ATOM g_class_atom = 0;
 static LONG g_class_refs = 0;
+static SRWLOCK g_class_lock = SRWLOCK_INIT;
+static HINSTANCE g_module_inst = NULL;
 static __declspec(thread) char t_last_error[256];
 
 /* ------------------------------------------------------------------ */
@@ -137,6 +146,23 @@ static wchar_t *utf8_to_wide(const char *utf8) {
 static void copy_wide(wchar_t *dst, size_t dst_chars, const wchar_t *src) {
     if (dst_chars == 0) return;
     wcsncpy_s(dst, dst_chars, src ? src : L"", dst_chars - 1);
+}
+
+/* HINSTANCE of the module containing this code: the host executable
+ * when statically linked, this DLL when loaded dynamically. Resolving
+ * by address avoids GetModuleHandleW(NULL), which would always name
+ * the host exe. */
+static HINSTANCE module_instance(void) {
+    if (!g_module_inst) {
+        HINSTANCE h = NULL;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               (LPCWSTR)(ULONG_PTR)&wt_wnd_proc, &h))
+            g_module_inst = h;
+        else
+            g_module_inst = GetModuleHandleW(NULL);
+    }
+    return g_module_inst;
 }
 
 /* ------------------------------------------------------------------ */
@@ -252,7 +278,7 @@ static HICON load_icon(const wchar_t *path, int *owned) {
     icon = (HICON)LoadImageW(NULL, path, IMAGE_ICON, 0, 0,
                              LR_LOADFROMFILE | LR_DEFAULTSIZE);
     if (icon) { *owned = 1; return icon; }
-    icon = ExtractIconW(GetModuleHandleW(NULL), path, 0);
+    icon = ExtractIconW(module_instance(), path, 0);
     /* ExtractIconW can return the sentinel value 1 instead of a real
      * HICON; only handles greater than 1 are valid. */
     if (icon && (ULONG_PTR)icon > 1) { *owned = 1; return icon; }
@@ -275,7 +301,7 @@ static void show_context_menu(wt_tray *t, int x, int y) {
     HWND previous;
     UINT command;
     size_t i;
-    if (t->menu_count == 0) return;
+    if (t->menu_count == 0 || t->in_popup) return; /* no nested popups */
     menu = CreatePopupMenu();
     if (!menu) { set_error_os("CreatePopupMenu"); return; }
     for (i = 0; i < t->menu_count; i++) {
@@ -291,8 +317,10 @@ static void show_context_menu(wt_tray *t, int x, int y) {
     }
     previous = GetForegroundWindow();
     SetForegroundWindow(t->hwnd);
+    t->in_popup = 1;
     command = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON,
                              x, y, 0, t->hwnd, NULL);
+    t->in_popup = 0;
     DestroyMenu(menu);
     /* Documented epilogue after tracking a popup: flush with WM_NULL,
      * then let the shell rebalance focus (NIM_SETFOCUS), and finally
@@ -380,6 +408,11 @@ static LRESULT CALLBACK wt_wnd_proc(HWND hwnd, UINT message,
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, (LONG_PTR)cs->lpCreateParams);
     }
     t = (wt_tray *)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
+    if (message == WM_NCDESTROY) {
+        /* Detach so no stale tray pointer can be reached afterwards. */
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, message, wparam, lparam);
+    }
     if (!t) return DefWindowProcW(hwnd, message, wparam, lparam);
     if (message == t->callback_msg) {
         on_tray_callback(t, wparam, lparam);
@@ -403,29 +436,36 @@ static LRESULT CALLBACK wt_wnd_proc(HWND hwnd, UINT message,
 /* window class (process-wide, refcounted)                            */
 
 static int ensure_class(void) {
-    WNDCLASSEXW wc;
+    int ok = 0;
+    AcquireSRWLockExclusive(&g_class_lock);
     if (g_class_atom) {
-        InterlockedIncrement(&g_class_refs);
-        return 1;
+        g_class_refs++;
+        ok = 1;
+    } else {
+        WNDCLASSEXW wc;
+        ZeroMemory(&wc, sizeof wc);
+        wc.cbSize = sizeof wc;
+        wc.lpfnWndProc = wt_wnd_proc;
+        wc.hInstance = module_instance();
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.lpszClassName = g_class_name;
+        g_class_atom = RegisterClassExW(&wc);
+        if (g_class_atom) {
+            g_class_refs = 1;
+            ok = 1;
+        }
     }
-    ZeroMemory(&wc, sizeof wc);
-    wc.cbSize = sizeof wc;
-    wc.lpfnWndProc = wt_wnd_proc;
-    wc.hInstance = GetModuleHandleW(NULL);
-    wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
-    wc.lpszClassName = g_class_name;
-    g_class_atom = RegisterClassExW(&wc);
-    if (!g_class_atom) return 0;
-    g_class_refs = 1;
-    return 1;
+    ReleaseSRWLockExclusive(&g_class_lock);
+    return ok;
 }
 
 static void release_class(void) {
-    if (InterlockedDecrement(&g_class_refs) <= 0 && g_class_atom) {
-        UnregisterClassW(MAKEINTATOM(g_class_atom), GetModuleHandleW(NULL));
+    AcquireSRWLockExclusive(&g_class_lock);
+    if (g_class_refs > 0 && --g_class_refs == 0 && g_class_atom) {
+        UnregisterClassW(MAKEINTATOM(g_class_atom), module_instance());
         g_class_atom = 0;
-        g_class_refs = 0;
     }
+    ReleaseSRWLockExclusive(&g_class_lock);
 }
 
 /* ------------------------------------------------------------------ */
@@ -486,7 +526,7 @@ wt_tray *wt_create(const char *tooltip, const char *icon_path,
      * TaskbarCreated broadcast. */
     t->hwnd = CreateWindowExW(0, g_class_name, L"lua-wintray",
                               WS_OVERLAPPED, 0, 0, 0, 0,
-                              NULL, NULL, GetModuleHandleW(NULL), t);
+                              NULL, NULL, module_instance(), t);
     if (!t->hwnd) {
         set_error_os("CreateWindowExW");
         release_class();
@@ -697,17 +737,31 @@ int wt_poll(wt_tray *t, int timeout_ms, wt_event *event) {
     }
 }
 
-void wt_destroy(wt_tray *t) {
-    if (!t) return;
+int wt_destroy(wt_tray *t) {
     clear_error();
+    if (!t) return 1; /* already destroyed */
     if (GetCurrentThreadId() != t->owner_thread) {
         set_error("wt_destroy must be called on the thread that created "
                   "the tray");
-        return;
+        return 0;
+    }
+    if (t->in_popup) {
+        set_error("wt_destroy called reentrantly while the context menu "
+                  "is open");
+        return 0;
     }
     if (t->visible) tray_delete(t); /* best effort */
-    if (t->hwnd) DestroyWindow(t->hwnd);
+    if (t->hwnd) {
+        if (!DestroyWindow(t->hwnd)) {
+            /* The HWND may still be alive: keep every byte of state so
+             * the host can retry instead of leaking a live window. */
+            set_error_os("DestroyWindow");
+            return 0;
+        }
+        t->hwnd = NULL;
+    }
     release_class();
     free_fields(t);
     free(t);
+    return 1;
 }

@@ -35,8 +35,12 @@ int wt_notify(wt_tray *, const char *title, const char *body);
  * or WM_QUIT in an embedded host. Normal host message dispatch may also
  * populate the queue. Only Lua/host owner thread polls. */
 int wt_poll(wt_tray *, int timeout_ms, wt_event *event);
-/* Destroy icon/window/owned handles; never quit or exit host. */
-void wt_destroy(wt_tray *);
+/* Destroy icon/window/owned handles; never quit or exit host. Returns 1
+ * when destroyed (or t was already NULL), 0 on failure - wrong owner
+ * thread, reentrant call while the context menu is open, or
+ * DestroyWindow failure - with wt_last_error set; active window state
+ * is never freed on failure. Owner thread only. */
+int wt_destroy(wt_tray *);
 const char *wt_last_error(void); /* thread-local readable diagnostic */
 
 #ifdef __cplusplus
