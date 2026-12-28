@@ -75,7 +75,7 @@ Run the optional .NET test after building:
 dotnet run --project tests/embedded_dotnet/EmbedProbe.csproj -c Release -- "$PWD/build/Release/lua54.dll" "$PWD/build/Release"
 ```
 
-A matching Lua ABI and architecture are essential. The Windows x64 PUC Lua 5.4.9 build is the first verified target; Lua 5.5 and LuaJIT require their own compatible builds and further verification. A sandboxed host must explicitly permit native modules.
+A matching Lua ABI and architecture are essential. The Windows x64 PUC Lua 5.4.9 build is the first verified target; Separate x64 builds for PUC Lua 5.5.1 and LuaJIT 2.1 also passed the same standalone tray lifecycle tests. See [validation and compatibility](docs/validation.md) for the verified matrix and build notes. A sandboxed host must explicitly permit native modules.
 
 ## Scope and status
 

@@ -63,7 +63,13 @@ assert(rejected(function() tray:set_menu({{id = -1, label = "bad"}}) end),
   "set_menu accepted negative id")
 assert(rejected(function() tray:set_menu("not a table") end),
   "set_menu accepted non-table")
-print("ok - set_menu validation rejects malformed items")
+assert(not pcall(function() tray:set_menu{{id=1.5,label="fraction"}} end),
+  "set_menu accepted fractional id")
+assert(not pcall(function() tray:poll(0.5) end),
+  "poll accepted fractional timeout")
+assert(not pcall(function() tray:poll("0") end),
+  "poll accepted string timeout")
+print("ok - set_menu validation rejects malformed items and noninteger arguments")
 
 -- missing icon path must be rejected, both at creation and via set_icon.
 assert(rejected(function() wintray.new{tooltip = "x", icon = MISSING_ICON} end),
@@ -73,7 +79,8 @@ assert(rejected(function() tray:set_icon(MISSING_ICON) end),
 print("ok - missing icon path rejected")
 
 -- non-blocking poll: nil or an event table, never an error.
-local ev = tray:poll(0)
+local ev, poll_err = tray:poll(0)
+assert(not poll_err, poll_err)
 assert(ev == nil or type(ev) == "table", "poll(0) returned " .. type(ev))
 print("ok - poll(0) non-blocking"
   .. (ev and (" (event type=" .. tostring(ev.type) .. ")") or " (no event)"))
@@ -88,9 +95,9 @@ assert(res_notify == true, "notify failed: " .. tostring(res_notify))
 print("ok - notify")
 
 -- close is idempotent: the second call must not raise.
-tray:close()
-local ok_close, err_close = pcall(function() tray:close() end)
-assert(ok_close, "second close raised: " .. tostring(err_close))
+assert(tray:close())
+local ok_close, err_close = pcall(function() return tray:close() end)
+assert(ok_close and err_close == true, "second close failed: " .. tostring(err_close))
 print("ok - close (idempotent)")
 
 -- Marker lets the embedded host confirm the script ran to completion.

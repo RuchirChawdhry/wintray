@@ -113,6 +113,22 @@ static int wt_lua_push_error(lua_State *L, const char *fallback) {
 
 /* Raw field read: push the value of field `key` from the table at `tidx`.
  * Bypasses __index metamethods to avoid transient unanchored strings. */
+/* Lua 5.1/JIT luaL_checkinteger may truncate fractional values. Validate
+ * the bounded number before converting so all supported ABIs agree. */
+static int wt_lua_int_range(lua_State *L, int idx, int min, int max,
+                            const char *name) {
+    lua_Number n;
+    int value;
+    if (lua_type(L, idx) != LUA_TNUMBER)
+        return luaL_error(L, "%s must be an integer", name);
+    n = lua_tonumber(L, idx);
+    if (!(n >= (lua_Number)min && n <= (lua_Number)max))
+        return luaL_error(L, "%s out of range [%d, %d]", name, min, max);
+    value = (int)n;
+    if ((lua_Number)value != n)
+        return luaL_error(L, "%s must be an integer", name);
+    return value;
+}
 static void wt_lua_rawgetfield(lua_State *L, int tidx, const char *key) {
     tidx = lua_absindex(L, tidx);
     lua_pushstring(L, key);
@@ -241,16 +257,13 @@ static int wt_l_set_menu(lua_State *L) {
      * allocation, so a longjmp here leaks nothing. Stack usage is
      * bounded: one item table + one field value at a time. */
     for (i = 1; i <= count; i++) {
-        lua_rawgeti(L, 2, (lua_Integer)i);  /* push item table */
+        lua_rawgeti(L, 2, (int)i);  /* push item table */
         int item_idx = lua_gettop(L);
 
         /* id: required, integer in [0, INT_MAX] */
         wt_lua_rawgetfield(L, item_idx, "id");
         {
-            lua_Integer id_val = luaL_checkinteger(L, -1);
-            if (id_val < 0 || id_val > INT_MAX)
-                return luaL_error(L, "menu id out of range [0, %d]", INT_MAX);
-            ids[i - 1] = (int)id_val;
+            ids[i - 1] = wt_lua_int_range(L, -1, 0, INT_MAX, "menu id");
         }
         lua_pop(L, 1);
 
@@ -313,13 +326,15 @@ static int wt_l_set_menu(lua_State *L) {
         /* Compute total label buffer size (first fill sub-pass). */
         size_t total_label_len = 0;
         for (i = 1; i <= count; i++) {
-            lua_rawgeti(L, 2, (lua_Integer)i);
+            lua_rawgeti(L, 2, (int)i);
             int item_idx = lua_gettop(L);
 
             wt_lua_rawgetfield(L, item_idx, "label");
             if (!lua_isnil(L, -1)) {
                 size_t len;
                 lua_tolstring(L, -1, &len);  /* safe: pass 1 validated */
+                if (len >= (size_t)-1 - total_label_len)
+                    return luaL_error(L, "menu labels too large");
                 total_label_len += len + 1;
             }
             lua_pop(L, 1);
@@ -340,7 +355,7 @@ static int wt_l_set_menu(lua_State *L) {
     /* Fill items array. Raw reads only; no metamethods can fire. */
     char *label_ptr = label_buf;
     for (i = 1; i <= count; i++) {
-        lua_rawgeti(L, 2, (lua_Integer)i);
+        lua_rawgeti(L, 2, (int)i);
         int item_idx = lua_gettop(L);
 
         wt_lua_rawgetfield(L, item_idx, "id");
@@ -407,10 +422,7 @@ static int wt_l_poll(lua_State *L) {
     int timeout_ms = 0;
 
     if (!lua_isnoneornil(L, 2)) {
-        lua_Integer timeout_val = luaL_checkinteger(L, 2);
-        if (timeout_val < -1 || timeout_val > INT_MAX)
-            return luaL_error(L, "timeout_ms out of range [-1, %d]", INT_MAX);
-        timeout_ms = (int)timeout_val;
+        timeout_ms = wt_lua_int_range(L, 2, -1, INT_MAX, "timeout_ms");
     }
 
     wt_event event;

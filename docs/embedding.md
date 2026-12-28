@@ -1,6 +1,6 @@
 # Embedding lua-wintray
 
-lua-wintray is a Windows notification-area (system tray) module for Lua 5.4.
+lua-wintray is a Windows notification-area (system tray) module built with the standard Lua C API. The default build targets PUC Lua 5.4.9; independently compiled Lua 5.5.1 and LuaJIT 2.1 x64 modules also passed the standalone lifecycle smoke. Each needs its own matched ABI build.
 The native core (`src/wintray_core.c`) and Lua binding (`src/wintray_lua.c`)
 implement the contract in `src/wintray_core.h`. This document describes how a
 host program or standalone interpreter consumes the module.
@@ -30,9 +30,7 @@ All of the following must match, or the process will crash or misbehave:
 - **Lua version/ABI**: module and host must use the same Lua 5.4 ABI
   (`LUA_VERSION_NUM 504`). This project pins PUC Lua 5.4.9, hash-verified at
   configure time.
-- **C runtime**: use one CRT model everywhere — dynamic `/MD` (CMake default)
-  or static `/MT`, but never mix. Mixing `/MT` host with `/MD` module breaks
-  CRT ownership of heap allocations across the boundary.
+- **C runtime**: match runtime configurations where practical; never pass CRT-owned allocations or FILE handles across incompatible runtime boundaries. WinTray keeps its native allocations inside its module.
 - **One Lua runtime per process**: the dynamic module must link the *same*
   `lua54.dll` as the interpreter (same file on disk), not just the same
   version. Static hosts link one static Lua runtime into the exe.
@@ -42,11 +40,10 @@ All of the following must match, or the process will crash or misbehave:
 From the contract in `src/wintray_core.h`:
 
 - All wintray calls must be made on the **thread that created the tray
-  icon**, and only that thread polls events.
+  icon**, and only that thread polls events. Close explicitly on that thread before closing or migrating the Lua state; finalization on a foreign thread cannot safely destroy the HWND.
 - The host thread must run a **Win32 message loop**
   (`PeekMessage`/`GetMessage` + `TranslateMessage`/`DispatchMessage`) so the
-  tray window receives its `WM_*` messages. `wt_poll()` only drains the
-  event queue that the window procedure fills; it does not pump messages.
+  tray window receives its `WM_*` messages. `wt_poll()` drains its own event queue and dispatches messages addressed to its hidden tray HWND, not the host's unrelated windows. In an existing GUI host use non-blocking poll(0) from the owning UI thread.
 - `wt_poll(tray, 0)` is non-blocking; `wt_poll(tray, -1)` waits for the next
   event. Normal host message dispatch may also populate the queue.
 - An embedded host must **not consume `WM_QUIT`** or other foreign HWND
@@ -74,7 +71,7 @@ tray:set_menu{{id=1,label="Open"},{id=0},{id=2,label="Quit",enabled=true}} --> b
 tray:poll(timeout_ms)    --> event table {type=..., id=..., x=..., y=...} or nil
 tray:notify(title, body)
 tray:close()             --> idempotent; safe to call more than once
--- optional: wintray.last_error() --> string
+-- Native failures return nil, diagnostic; validation errors raise Lua errors.
 ```
 
 Contract details the tests assert:
