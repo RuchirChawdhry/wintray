@@ -7,65 +7,90 @@
 --   * standalone interpreter: lua.exe tests/smoke.lua [module_dir], with
 --     package.cpath (or LUA_CPATH_5_4) pointing at the built wintray.dll.
 --
--- Exercises the real tray icon lifecycle: create, tooltip update, hide/show,
--- non-blocking poll(0), close. Exits nonzero on the first failure.
--- Expected binding surface (must match src/wintray_lua.c):
---   wintray.create(tooltip, icon_path, guid) -> tray object or nil
---   wintray.set_tooltip(tray, text)          -> boolean
---   wintray.set_visible(tray, boolean)       -> boolean (false = hide)
---   wintray.poll(tray, timeout_ms)           -> event table or nil
---   wintray.destroy(tray)                    -> close/destroy the icon
+-- Exercises the real tray icon lifecycle against the binding API:
+--   wintray.new{tooltip=..., icon=..., guid=...} -> tray userdata or nil
+--   tray:set_tooltip(text) / :set_icon(path) / :set_visible(bool)
+--   tray:set_menu({{id=1,label="Open"},{id=0},{id=2,label="Quit",enabled=true}})
+--   tray:poll(timeout_ms) -> event table or nil
+--   tray:notify(title, body)
+--   tray:close() -> idempotent
+--
+-- Failures raise errors (assert/error), never os.exit, so an embedded host
+-- retains control of the process; the standalone interpreter exits nonzero
+-- through its own error handling.
 
 local module_dir = arg and arg[1]
 if module_dir then
   package.cpath = module_dir .. "/?.dll;" .. package.cpath
 end
 
-local function fail(msg)
-  io.stderr:write("smoke.lua: FAIL - " .. msg .. "\n")
-  os.exit(1)
+local wintray = require("wintray")
+
+local MISSING_ICON = "C:/wintray-definitely-missing/icon.ico"
+
+-- True when fn fails by raising OR returns false/nil (either rejection style).
+local function rejected(fn)
+  local ok, res = pcall(fn)
+  return (not ok) or res == false or res == nil
 end
 
-local ok, wintray = pcall(require, "wintray")
-if not ok then
-  fail("require('wintray'): " .. tostring(wintray))
-end
-
--- create: real tray icon with tooltip; nil icon_path = shared default icon.
-local tray = wintray.create("wintray smoke test", nil, nil)
-if not tray then
-  local err = wintray.last_error and wintray.last_error() or "unknown error"
-  fail("create: " .. tostring(err))
-end
-print("ok - create (tooltip set, default icon)")
+-- create: real tray icon with tooltip; omitted icon = shared default icon.
+local tray = assert(wintray.new{tooltip = "wintray smoke test"})
+print("ok - new (tooltip set, default icon)")
 
 -- tooltip update.
-if not wintray.set_tooltip(tray, "wintray smoke test (updated)") then
-  fail("set_tooltip")
-end
+assert(tray:set_tooltip("wintray smoke test (updated)"))
 print("ok - set_tooltip")
 
 -- hide, then show again.
-if not wintray.set_visible(tray, false) then
-  fail("set_visible(false)")
-end
+assert(tray:set_visible(false))
 print("ok - hide (set_visible false)")
-if not wintray.set_visible(tray, true) then
-  fail("set_visible(true)")
-end
+assert(tray:set_visible(true))
 print("ok - show (set_visible true)")
 
+-- valid menu: items, separator (id=0), enabled flag.
+assert(tray:set_menu({
+  {id = 1, label = "Open"},
+  {id = 0},
+  {id = 2, label = "Quit", enabled = true},
+}))
+print("ok - set_menu (valid items + separator)")
+
+-- menu validation: malformed entries must be rejected.
+assert(rejected(function() tray:set_menu({{label = "no id"}}) end),
+  "set_menu accepted item without id")
+assert(rejected(function() tray:set_menu({{id = -1, label = "bad"}}) end),
+  "set_menu accepted negative id")
+assert(rejected(function() tray:set_menu("not a table") end),
+  "set_menu accepted non-table")
+print("ok - set_menu validation rejects malformed items")
+
+-- missing icon path must be rejected, both at creation and via set_icon.
+assert(rejected(function() wintray.new{tooltip = "x", icon = MISSING_ICON} end),
+  "new accepted a missing icon path")
+assert(rejected(function() tray:set_icon(MISSING_ICON) end),
+  "set_icon accepted a missing icon path")
+print("ok - missing icon path rejected")
+
 -- non-blocking poll: nil or an event table, never an error.
-local ev = wintray.poll(tray, 0)
-if ev ~= nil and type(ev) ~= "table" then
-  fail("poll(0) returned " .. type(ev))
-end
+local ev = tray:poll(0)
+assert(ev == nil or type(ev) == "table", "poll(0) returned " .. type(ev))
 print("ok - poll(0) non-blocking"
   .. (ev and (" (event type=" .. tostring(ev.type) .. ")") or " (no event)"))
 
--- close: destroy icon/window handles; the host keeps running.
-wintray.destroy(tray)
-print("ok - close (destroy)")
+-- balloon notification: must not raise and must not report failure.
+local ok_notify, res_notify = pcall(function()
+  return tray:notify("wintray smoke", "notification body")
+end)
+assert(ok_notify, "notify raised: " .. tostring(res_notify))
+assert(res_notify ~= false, "notify returned false")
+print("ok - notify")
+
+-- close is idempotent: the second call must not raise.
+tray:close()
+local ok_close, err_close = pcall(function() tray:close() end)
+assert(ok_close, "second close raised: " .. tostring(err_close))
+print("ok - close (idempotent)")
 
 -- Marker lets the embedded host confirm the script ran to completion.
 _G.__wintray_smoke_ok = true

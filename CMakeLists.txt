@@ -65,6 +65,9 @@ target_compile_definitions(lua PRIVATE _CRT_SECURE_NO_WARNINGS)
 # tray smoke tests are skipped rather than faked.
 # ---------------------------------------------------------------------------
 set(WINTRAY_AVAILABLE OFF)
+# Windows system libraries the native core needs, linked explicitly:
+# shell32 (Shell_NotifyIcon), user32 (window/messages), ole32, gdi32 (icons).
+set(WINTRAY_WIN32_LIBS shell32 user32 ole32 gdi32)
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
    AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_lua.c")
     set(WINTRAY_AVAILABLE ON)
@@ -76,7 +79,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_lua.c")
     target_include_directories(wintray PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-    target_link_libraries(wintray PRIVATE lua54)
+    target_link_libraries(wintray PRIVATE lua54 ${WINTRAY_WIN32_LIBS})
     # Safety net so luaopen_wintray is exported even if the binding does not
     # declare it with __declspec(dllexport) itself.
     set_target_properties(wintray PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
@@ -91,9 +94,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_core.c"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/wintray_lua.c")
     target_include_directories(wintray_static PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
     if(WINTRAY_HOST_STATIC_LUA)
-        target_link_libraries(wintray_static PUBLIC lua54_static)
+        target_link_libraries(wintray_static PUBLIC lua54_static ${WINTRAY_WIN32_LIBS})
     else()
-        target_link_libraries(wintray_static PUBLIC lua54)
+        target_link_libraries(wintray_static PUBLIC lua54 ${WINTRAY_WIN32_LIBS})
     endif()
 else()
     message(WARNING
@@ -119,7 +122,7 @@ if(BUILD_TESTING)
         # that the host keeps executing afterwards, and that its Win32 message
         # loop keeps dispatching.
         add_executable(embedded_smoke tests/embedded_smoke.c)
-        target_link_libraries(embedded_smoke PRIVATE wintray_static)
+        target_link_libraries(embedded_smoke PRIVATE wintray_static ${WINTRAY_WIN32_LIBS})
         add_test(NAME embedded_smoke
             COMMAND embedded_smoke "${CMAKE_CURRENT_SOURCE_DIR}/tests/smoke.lua")
 

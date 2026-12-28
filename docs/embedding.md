@@ -61,20 +61,35 @@ thread after Lua teardown.
 
 ## Expected Lua API surface
 
-The binding (`src/wintray_lua.c`) is expected to expose, at module level:
+The binding (`src/wintray_lua.c`) exposes a `wintray.new` constructor and
+tray userdata methods:
 
 ```lua
 local wintray = require("wintray")
-local tray = wintray.create(tooltip, icon_path, guid) -- nil icon/guid = defaults
-wintray.set_tooltip(tray, text)    --> boolean
-wintray.set_visible(tray, boolean) --> boolean (false = hide)
-wintray.poll(tray, timeout_ms)     --> event table {type=..., id=..., x=..., y=...} or nil
-wintray.destroy(tray)              --> close/destroy
+local tray = wintray.new{tooltip=..., icon=..., guid=...} -- tray or nil; icon/guid optional
+tray:set_tooltip(text)   --> boolean
+tray:set_icon(path)      --> boolean
+tray:set_visible(bool)   --> boolean (false = hide)
+tray:set_menu{{id=1,label="Open"},{id=0},{id=2,label="Quit",enabled=true}} --> boolean
+tray:poll(timeout_ms)    --> event table {type=..., id=..., x=..., y=...} or nil
+tray:notify(title, body)
+tray:close()             --> idempotent; safe to call more than once
 -- optional: wintray.last_error() --> string
 ```
 
+Contract details the tests assert:
+
+- Malformed menu entries (missing/negative `id`, non-table input) and missing
+  icon paths must be rejected — by raising an error or returning false/nil.
+- `tray:close()` is idempotent.
+- `tray:poll(0)` must not consume host-owned HWND messages or `WM_QUIT`;
+  `tests/embedded_smoke.c` verifies this with a host sentinel window and a
+  posted `WM_QUIT`, then drains them explicitly.
+- The module links `shell32`, `user32`, `ole32` and `gdi32` explicitly.
+
 `tests/smoke.lua` asserts exactly this surface; if the binding differs, update
-both together.
+both together. Failures raise Lua errors rather than calling `os.exit`, so an
+embedded host retains control of the process.
 
 ## Build and test
 
