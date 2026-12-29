@@ -1,0 +1,380 @@
+@import "fumadocs-ui/css/style.css";
+@import "fumadocs-ui/css/generated/glass.css";
+@source "../node_modules/fumadocs-ui/dist/layouts/glass";
+.dark {
+  --color-fd-background: #070c19;
+  --color-fd-primary: #60ebfa;
+  --color-fd-card: #10192a;
+  --color-fd-border: #ffffff20;
+}
+body {
+  font-family: Inter, "Segoe UI", Arial, sans-serif;
+  background:
+    radial-gradient(ellipse at 77% 35%, #18346688, transparent 50%), #070c19;
+  color: #eff6ff;
+}
+button {
+  cursor: pointer;
+}
+.landing {
+  width: min(1200px, 90%);
+  margin: auto;
+}
+.landing nav,
+.brand,
+.actions,
+.landing nav a,
+.actions a,
+.finder,
+.landing footer,
+dialog div {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.landing nav {
+  height: 86px;
+  gap: 30px;
+  border-bottom: 1px solid #ffffff18;
+  font-size: 15px;
+}
+.brand {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -1px;
+  margin-right: auto;
+}
+.brand img {
+  border-radius: 12px;
+}
+.finder,
+.snippet,
+.routes a,
+.studio,
+dialog {
+  background: #ffffff06;
+  border: 1px solid #ffffff1c;
+  border-radius: 14px;
+  backdrop-filter: blur(20px);
+}
+.finder {
+  padding: 7px 12px;
+  color: #becde4;
+  font-size: 14px;
+}
+kbd {
+  font-size: 11px;
+  color: #92a3c3;
+}
+dialog {
+  margin: 12vh auto auto;
+  width: min(480px, 94vw);
+  max-height: 72vh;
+  background: #101a30ed;
+  color: white;
+  padding: 18px;
+}
+dialog::backdrop {
+  background: #030612bf;
+}
+dialog input {
+  flex: 1;
+  padding: 12px;
+  min-width: 0;
+}
+dialog a {
+  display: block;
+  padding: 10px 14px;
+  border-radius: 8px;
+}
+dialog a:hover,
+dialog a:focus {
+  background: #254776;
+}
+.hero {
+  display: grid;
+  grid-template-columns: 1.16fr 1fr;
+  align-items: center;
+  gap: 6%;
+  padding: clamp(48px, 7vw, 100px) 0;
+}
+.hero small,
+.stage label {
+  font: 600 12px monospace;
+  letter-spacing: 2px;
+  color: #5af1ef;
+}
+.hero h1 {
+  font-size: clamp(40px, 5.1vw, 72px);
+  letter-spacing: -0.066em;
+  line-height: 1.08;
+  font-weight: 650;
+  margin: 22px 0;
+}
+.hero em {
+  font-style: normal;
+  background: linear-gradient(110deg, #65f8ff, #739cff);
+  background-clip: text;
+  color: transparent;
+}
+.hero p {
+  font-size: 19px;
+  line-height: 1.6;
+  color: #adbed5;
+  max-width: 495px;
+}
+.actions {
+  margin: 32px 0 20px;
+}
+.actions a {
+  font-size: 15px;
+  font-weight: 600;
+  padding: 13px 20px;
+  border: 1px solid #ffffff30;
+  border-radius: 12px;
+}
+.actions a:first-child {
+  background: #73efff;
+  color: #061221;
+}
+.snippet {
+  position: relative;
+  min-width: 0;
+  margin: 1.2em 0;
+  background: #040918a6;
+  max-width: 100%;
+  overflow: hidden;
+}
+.hero > div > .snippet {
+  width: fit-content;
+}
+.snippet pre {
+  background: none;
+  margin: 0;
+  padding: 16px 54px 16px 17px;
+  overflow: auto;
+  color: #c9eafa;
+  font:
+    14px/1.65 ui-monospace,
+    Consolas,
+    monospace;
+}
+.snippet button {
+  position: absolute;
+  right: 9px;
+  top: 10px;
+  padding: 9px;
+  background: #0c1425;
+  border-radius: 9px;
+  color: #96b0cd;
+  font-size: 12px;
+}
+.studio {
+  padding: 20px;
+  border-radius: 28px;
+  background: linear-gradient(130deg, #5eceff17, #625dec17);
+  box-shadow:
+    0 30px 90px #01051377,
+    inset 1px 1px #ffffff12;
+  min-width: 0;
+}
+.choices {
+  display: flex;
+  justify-content: center;
+  gap: 4px;
+}
+.choices button {
+  font-size: 14px;
+  padding: 7px 15px;
+  border-radius: 20px;
+  color: #bbcee7;
+}
+.choices [aria-pressed="true"] {
+  color: #8ffaff;
+  background: #50d7ff20;
+}
+.stage {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 350px;
+  background:
+    radial-gradient(#87b8ff35 1px, transparent 1px) center/19px 19px,
+    radial-gradient(ellipse, #2274db8c, transparent 68%);
+}
+.stage label {
+  position: absolute;
+  right: 5px;
+  bottom: 17px;
+  background: #072238;
+  border: 1px solid #52fafa66;
+  padding: 6px 9px;
+  border-radius: 7px;
+  letter-spacing: 0.5px;
+}
+.stage pre {
+  line-height: 2;
+  color: #9afaff;
+}
+.calc {
+  width: 228px;
+  padding: 14px;
+  background: #101934db;
+  border-radius: 15px;
+  outline: 1px solid #74edff;
+  outline-offset: 7px;
+  box-shadow: 0 18px 50px #0007;
+  font-size: 12px;
+  transition: 0.35s;
+}
+.calc span {
+  float: right;
+}
+.calc strong {
+  display: block;
+  text-align: right;
+  font-size: 36px;
+  padding: 6px;
+}
+.keys {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 4px;
+}
+.keys i {
+  font: 16px/39px Arial;
+  text-align: center;
+  border-radius: 6px;
+  background: #ffffff15;
+  transition: 0.35s;
+}
+.keys i:last-child {
+  color: #092134;
+  background: #77ecff;
+}
+.m1 .calc {
+  background: none;
+  outline-color: transparent;
+  box-shadow: none;
+}
+.m1 .calc :is(strong, div:first-child) {
+  opacity: 0.25;
+}
+.m1 .keys i {
+  outline: 1px dashed #65fcff;
+  transform: scale(0.87) translateY(-30px);
+  background: #08335b;
+  color: white;
+}
+.studio .snippet {
+  margin: 0;
+}
+.routes {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 16px;
+}
+.routes a {
+  padding: 25px;
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 14px;
+}
+.routes svg,
+.finder:hover,
+.landing nav a:hover {
+  color: #68ebff;
+}
+.routes span {
+  grid-column: 1/-1;
+  color: #adc0df;
+  font-size: 15px;
+}
+.routes a:hover,
+.actions a:hover,
+.snippet button:hover {
+  border-color: #63dcff;
+  filter: brightness(1.12);
+}
+.landing footer {
+  padding: 38px 0;
+  color: #91a6c1;
+  font-size: 14px;
+}
+footer a:first-child {
+  margin-left: auto;
+}
+@media (max-width: 880px) {
+  .hero,
+  .routes {
+    grid-template-columns: 100%;
+    gap: 26px;
+  }
+  .hero h1 {
+    font-size: clamp(34px, 9vw, 64px);
+  }
+  .landing {
+    max-width: 600px;
+  }
+  .landing nav {
+    gap: 14px;
+  }
+  .finder kbd,
+  .landing nav a svg {
+    display: none;
+  }
+  .landing nav .finder {
+    font-size: 0;
+    gap: 0;
+  }
+  .studio {
+    padding: 12px;
+  }
+  .hero p {
+    font-size: 17px;
+  }
+  .hero pre {
+    font-size: 12px;
+    white-space: pre-wrap;
+  }
+  .actions a {
+    padding: 11px;
+    font-size: 14px;
+  }
+  .brand {
+    font-size: 18px;
+    gap: 5px;
+  }
+  .brand img {
+    width: 30px;
+  }
+  .choices button {
+    padding: 6px 10px;
+  }
+}
+.snippet pre code {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: inherit;
+}
+.snippet pre[data-language] {
+  position: relative;
+  padding-top: 38px;
+}
+.language-label {
+  position: absolute;
+  top: 10px;
+  left: 16px;
+  color: #69eaf5;
+  font:
+    600 10px/1.4 ui-monospace,
+    Consolas,
+    monospace;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.snippet pre[data-language] code {
+  color: inherit;
+}

@@ -1,0 +1,15 @@
+node_modules/
+.next/
+out/
+public/*.png
+public/*.webp
+
+public/icon.svg
+public/llms*.txt
+public/sitemap.xml
+public/feed.rss
+public/pinterest.rss
+public/installation/
+public/api/
+public/embedding/
+public/releases/
