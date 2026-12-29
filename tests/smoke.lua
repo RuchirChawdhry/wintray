@@ -78,6 +78,58 @@ assert(rejected(function() tray:set_icon(MISSING_ICON) end),
   "set_icon accepted a missing icon path")
 print("ok - missing icon path rejected")
 
+-- typed icon sources: system icon via table.
+local tray_sys = assert(wintray.new{tooltip = "typed system icon",
+  icon = {system = "information"}})
+assert(tray_sys:set_icon({system = "warning"}))
+assert(tray_sys:set_icon({system = "shield"}))
+assert(tray_sys:close())
+print("ok - typed system icon (new + set_icon)")
+
+-- typed icon source: DLL resource via table (shell32.dll is always in
+-- System32 and contains icons at low indices).
+assert(tray:set_icon({dll = "shell32.dll", index = 0}))
+print("ok - typed DLL resource icon (set_icon)")
+
+-- legacy string path still works alongside typed forms.
+assert(tray:set_icon(""))
+print("ok - legacy empty string icon (default)")
+
+-- typed icon table validation: all malformed forms must be rejected.
+assert(rejected(function() wintray.new{icon = {system = "information", dll = "shell32.dll", index = 0}} end),
+  "new accepted mixed system+dll keys")
+assert(rejected(function() wintray.new{icon = {system = "nonexistent"}} end),
+  "new accepted unknown system icon name")
+assert(rejected(function() wintray.new{icon = {dll = "shell32.dll"}} end),
+  "new accepted dll without index")
+assert(rejected(function() wintray.new{icon = {index = 0}} end),
+  "new accepted index without dll")
+assert(rejected(function() wintray.new{icon = {dll = "shell32.dll", index = -1}} end),
+  "new accepted negative index")
+assert(rejected(function() wintray.new{icon = {dll = "shell32.dll", index = 1.5}} end),
+  "new accepted fractional index")
+assert(rejected(function() wintray.new{icon = {dll = "shell32.dll", index = "abc"}} end),
+  "new accepted string index")
+assert(rejected(function() wintray.new{icon = {system = 123}} end),
+  "new accepted non-string system")
+assert(rejected(function() wintray.new{icon = {dll = 456, index = 0}} end),
+  "new accepted non-string dll")
+assert(rejected(function() wintray.new{icon = {unknown = "value"}} end),
+  "new accepted unknown key")
+assert(rejected(function() wintray.new{icon = {system = "information", extra = 1}} end),
+  "new accepted extra key with system")
+assert(rejected(function() wintray.new{icon = {dll = "shell32.dll", index = 0, extra = 1}} end),
+  "new accepted extra key with dll")
+assert(rejected(function() wintray.new{icon = 42} end),
+  "new accepted numeric icon")
+assert(rejected(function() tray:set_icon({system = "information", dll = "shell32.dll"}) end),
+  "set_icon accepted mixed keys")
+assert(rejected(function() tray:set_icon({dll = "shell32.dll", index = -5}) end),
+  "set_icon accepted negative index")
+assert(rejected(function() tray:set_icon({foo = "bar"}) end),
+  "set_icon accepted unknown key")
+print("ok - typed icon table validation rejects malformed forms")
+
 -- non-blocking poll: nil or an event table, never an error.
 local ev, poll_err = tray:poll(0)
 assert(not poll_err, poll_err)

@@ -141,6 +141,120 @@ static void wt_lua_rawgetfield(lua_State *L, int tidx, const char *key) {
     lua_rawget(L, tidx);
 }
 
+/* Map a system icon name string to the WT_SYSTEM_* enum. Raises a Lua
+ * error on unknown names. */
+static wt_system_icon wt_lua_system_icon_name(lua_State *L,
+                                               const char *name) {
+    if (strcmp(name, "application") == 0) return WT_SYSTEM_APPLICATION;
+    if (strcmp(name, "information") == 0) return WT_SYSTEM_INFORMATION;
+    if (strcmp(name, "warning") == 0)     return WT_SYSTEM_WARNING;
+    if (strcmp(name, "error") == 0)       return WT_SYSTEM_ERROR;
+    if (strcmp(name, "question") == 0)    return WT_SYSTEM_QUESTION;
+    if (strcmp(name, "shield") == 0)      return WT_SYSTEM_SHIELD;
+    luaL_error(L, "unknown system icon '%s' (expected one of: "
+              "application, information, warning, error, "
+              "question, shield)", name);
+    return WT_SYSTEM_APPLICATION; /* unreachable */
+}
+
+/* Parse a Lua value into a wt_icon_source. Accepted forms:
+ *   nil               -> returns 0 (caller uses default system icon)
+ *   "path/to/icon"    -> WT_ICON_PATH (legacy string semantics)
+ *   {system="info"}   -> WT_ICON_SYSTEM
+ *   {dll="shell32.dll", index=42} -> WT_ICON_RESOURCE
+ *
+ * Returns 1 when src is filled, 0 when the value is nil. Raises a Lua
+ * error on any structural, type, or range violation. String pointers
+ * remain valid because the source table stays on the Lua stack for the
+ * duration of the native call. */
+static int wt_lua_parse_icon_source(lua_State *L, int idx,
+                                     wt_icon_source *src) {
+    int has_system, has_dll, has_index;
+    idx = lua_absindex(L, idx);
+
+    if (lua_isnil(L, idx))
+        return 0;
+
+    if (lua_type(L, idx) == LUA_TSTRING) {
+        size_t len;
+        src->type = WT_ICON_PATH;
+        src->u.path.path = wt_lua_checkstring(L, idx, &len);
+        return 1;
+    }
+
+    if (lua_type(L, idx) != LUA_TTABLE)
+        return luaL_error(L, "icon must be a string, table, or nil, got %s",
+                          lua_typename(L, lua_type(L, idx)));
+
+    /* Read the three recognized fields. */
+    wt_lua_rawgetfield(L, idx, "system");
+    has_system = !lua_isnil(L, -1);
+    if (has_system) {
+        if (lua_type(L, -1) != LUA_TSTRING)
+            return luaL_error(L, "icon.system must be a string");
+        size_t slen;
+        const char *name = wt_lua_checkstring(L, -1, &slen);
+        src->u.system.name = wt_lua_system_icon_name(L, name);
+    }
+    lua_pop(L, 1);
+
+    wt_lua_rawgetfield(L, idx, "dll");
+    has_dll = !lua_isnil(L, -1);
+    if (has_dll) {
+        if (lua_type(L, -1) != LUA_TSTRING)
+            return luaL_error(L, "icon.dll must be a string");
+        size_t dlen;
+        const char *dll = wt_lua_checkstring(L, -1, &dlen);
+        luaL_argcheck(L, dlen > 0, -1, "icon.dll must not be empty");
+        src->u.resource.module = dll;
+    }
+    lua_pop(L, 1);
+
+    wt_lua_rawgetfield(L, idx, "index");
+    has_index = !lua_isnil(L, -1);
+    if (has_index)
+        src->u.resource.ordinal = wt_lua_int_range(L, -1, 0, INT_MAX,
+                                                   "icon.index");
+    lua_pop(L, 1);
+
+    /* Structural validation: exactly one coherent form. */
+    if (has_system && (has_dll || has_index))
+        return luaL_error(L, "icon table cannot mix 'system' with "
+                          "'dll'/'index'");
+    if (!has_system && (has_dll != has_index))
+        return luaL_error(L, "icon table requires both 'dll' and 'index' "
+                          "or neither");
+    if (!has_system && !has_dll)
+        return luaL_error(L, "icon table must contain 'system' or "
+                          "'dll'+'index'");
+
+    /* Reject unknown keys: iterate the table and allow only the three
+     * recognized string keys. */
+    lua_pushnil(L);
+    while (lua_next(L, idx) != 0) {
+        /* key at -2, value at -1 */
+        if (lua_type(L, -2) != LUA_TSTRING) {
+            lua_pop(L, 2);
+            return luaL_error(L, "icon table keys must be strings");
+        }
+        {
+            size_t klen;
+            const char *key = lua_tolstring(L, -2, &klen);
+            int known = (klen == 6 && memcmp(key, "system", 6) == 0) ||
+                        (klen == 3 && memcmp(key, "dll", 3) == 0) ||
+                        (klen == 5 && memcmp(key, "index", 5) == 0);
+            if (!known) {
+                lua_pop(L, 2);
+                return luaL_error(L, "unknown icon field '%s'", key);
+            }
+        }
+        lua_pop(L, 1);  /* pop value, keep key for next lua_next */
+    }
+
+    src->type = has_system ? WT_ICON_SYSTEM : WT_ICON_RESOURCE;
+    return 1;
+}
+
 /* Safe metatable check: returns 1 if the value at `idx` is a userdata
  * whose metatable is exactly WINTRAY_METATABLE. Never raises.
  * Portable to Lua 5.1 (uses only lua_type, lua_getmetatable,
@@ -162,8 +276,9 @@ static int wt_lua_istray(lua_State *L, int idx) {
 
 static int wt_l_new(lua_State *L) {
     const char *tooltip = NULL;
-    const char *icon_path = NULL;
     const char *guid = NULL;
+    wt_icon_source icon_src;
+    wt_icon_source *icon_ptr = NULL;
     size_t len;
 
     if (!lua_isnoneornil(L, 1)) {
@@ -175,8 +290,8 @@ static int wt_l_new(lua_State *L) {
         lua_pop(L, 1);
 
         wt_lua_rawgetfield(L, 1, "icon");
-        if (!lua_isnil(L, -1))
-            icon_path = wt_lua_checkstring(L, -1, &len);
+        if (wt_lua_parse_icon_source(L, -1, &icon_src))
+            icon_ptr = &icon_src;
         lua_pop(L, 1);
 
         wt_lua_rawgetfield(L, 1, "guid");
@@ -187,7 +302,7 @@ static int wt_l_new(lua_State *L) {
 
     /* Allocate userdata FIRST with a NULL native pointer and arm the
      * metatable. If lua_newuserdata OOM-longjmps, no native tray exists
-     * to leak. If wt_create fails, __gc sees tray==NULL and does nothing. */
+     * to leak. If wt_create_ex fails, __gc sees tray==NULL and does nothing. */
     lua_wintray_t *ud =
         (lua_wintray_t *)lua_newuserdata(L, sizeof(lua_wintray_t));
     ud->tray = NULL;
@@ -196,10 +311,10 @@ static int wt_l_new(lua_State *L) {
     luaL_getmetatable(L, WINTRAY_METATABLE);
     lua_setmetatable(L, -2);
 
-    wt_tray *tray = wt_create(tooltip, icon_path, guid);
+    wt_tray *tray = wt_create_ex(tooltip, icon_ptr, guid);
     if (tray == NULL) {
         lua_pop(L, 1);  /* discard userdata; __gc is a no-op on NULL tray */
-        return wt_lua_push_error(L, "wt_create failed");
+        return wt_lua_push_error(L, "wt_create_ex failed");
     }
 
     ud->tray = tray;
@@ -224,11 +339,14 @@ static int wt_l_set_tooltip(lua_State *L) {
 
 static int wt_l_set_icon(lua_State *L) {
     lua_wintray_t *ud = wt_lua_checktray(L, 1);
-    size_t len;
-    const char *icon_path = wt_lua_checkstring(L, 2, &len);
+    wt_icon_source icon_src;
+    wt_icon_source *icon_ptr = NULL;
 
-    if (!wt_set_icon(ud->tray, icon_path))
-        return wt_lua_push_error(L, "wt_set_icon failed");
+    if (wt_lua_parse_icon_source(L, 2, &icon_src))
+        icon_ptr = &icon_src;
+
+    if (!wt_set_icon_ex(ud->tray, icon_ptr))
+        return wt_lua_push_error(L, "wt_set_icon_ex failed");
 
     lua_pushboolean(L, 1);
     return 1;
