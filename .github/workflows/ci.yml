@@ -100,36 +100,44 @@ jobs:
       - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4
         with:
           arch: x64
-      # --- Set up Lua 5.4.9 and capture its root path ---
+      # --- Set up Lua 5.4.9, verify, and save the complete .lua root ---
       - uses: luarocks/gh-actions-lua@56eba09993704b908cc3c7c2753e630d18cb9696
         with:
           luaVersion: "5.4.9"
-      - name: Capture Lua 5.4 root path
+      - name: Save Lua 5.4 runtime root
         shell: pwsh
         run: |
-          $luaExe = (Get-Command lua -CommandType Application).Source
-          $luaRoot = Split-Path $luaExe -Parent
-          # The gh-actions-lua action may install into a versioned subdirectory.
-          # Resolve the actual root that contains bin/include/lib or the exe directly.
-          $candidates = @($luaRoot, (Join-Path $luaRoot '..'), (Join-Path $luaRoot '..' '..'))
-          $root = $candidates | Where-Object { Test-Path (Join-Path $_ 'lua.exe') -or Test-Path (Join-Path $_ 'bin' 'lua.exe') } | Select-Object -First 1
-          if (!$root) { $root = $luaRoot }
-          "LUA54_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "LUA54_EXE=$luaExe" | Out-File -FilePath $env:GITHUB_ENV -Append
-      # --- Set up Lua 5.5.1 and capture its root path ---
+          # Verify the installed version BEFORE saving
+          lua -e "assert(_VERSION == 'Lua 5.4', 'Expected Lua 5.4, got ' .. _VERSION)"
+          # gh-actions-lua installs into .lua/ at the workspace root.
+          # Save the COMPLETE .lua root (not the bin subdir) before the next setup overwrites it.
+          $luaDir = Join-Path $PWD ".lua"
+          if (!(Test-Path $luaDir)) { throw ".lua directory not found after gh-actions-lua" }
+          # Verify key files exist in the root (exe may be at root or bin/)
+          $hasExe = (Test-Path (Join-Path $luaDir "lua.exe")) -or (Test-Path (Join-Path $luaDir "bin/lua.exe"))
+          $hasHeader = (Test-Path (Join-Path $luaDir "lua.h")) -or (Test-Path (Join-Path $luaDir "include/lua.h"))
+          if (!$hasExe) { throw "lua.exe not found in .lua root or bin/" }
+          if (!$hasHeader) { throw "lua.h not found in .lua root or include/" }
+          New-Item -ItemType Directory -Force -Path ".runtimes" | Out-Null
+          Copy-Item $luaDir ".runtimes/lua54" -Recurse -Force
+          Write-Host "Saved Lua 5.4 runtime to .runtimes/lua54"
+      # --- Set up Lua 5.5.1, verify, and save the complete .lua root ---
       - uses: luarocks/gh-actions-lua@56eba09993704b908cc3c7c2753e630d18cb9696
         with:
           luaVersion: "5.5.1"
-      - name: Capture Lua 5.5 root path
+      - name: Save Lua 5.5 runtime root
         shell: pwsh
         run: |
-          $luaExe = (Get-Command lua -CommandType Application).Source
-          $luaRoot = Split-Path $luaExe -Parent
-          $candidates = @($luaRoot, (Join-Path $luaRoot '..'), (Join-Path $luaRoot '..' '..'))
-          $root = $candidates | Where-Object { Test-Path (Join-Path $_ 'lua.exe') -or Test-Path (Join-Path $_ 'bin' 'lua.exe') } | Select-Object -First 1
-          if (!$root) { $root = $luaRoot }
-          "LUA55_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "LUA55_EXE=$luaExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          # Verify the installed version BEFORE saving
+          lua -e "assert(_VERSION == 'Lua 5.5', 'Expected Lua 5.5, got ' .. _VERSION)"
+          $luaDir = Join-Path $PWD ".lua"
+          if (!(Test-Path $luaDir)) { throw ".lua directory not found after gh-actions-lua" }
+          $hasExe = (Test-Path (Join-Path $luaDir "lua.exe")) -or (Test-Path (Join-Path $luaDir "bin/lua.exe"))
+          $hasHeader = (Test-Path (Join-Path $luaDir "lua.h")) -or (Test-Path (Join-Path $luaDir "include/lua.h"))
+          if (!$hasExe) { throw "lua.exe not found in .lua root or bin/" }
+          if (!$hasHeader) { throw "lua.h not found in .lua root or include/" }
+          Copy-Item $luaDir ".runtimes/lua55" -Recurse -Force
+          Write-Host "Saved Lua 5.5 runtime to .runtimes/lua55"
       # --- Set up pinned LuaJIT 2.1 source ---
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -141,13 +149,20 @@ jobs:
         working-directory: .lua-jit/src
         shell: cmd
         run: msvcbuild.bat
-      - name: Capture LuaJIT root path
+      - name: Verify LuaJIT build
         shell: pwsh
         run: |
           $luajitExe = Join-Path $PWD ".lua-jit/src/luajit.exe"
           if (!(Test-Path $luajitExe)) { throw "LuaJIT executable not found at $luajitExe" }
-          "LUAJIT_ROOT=$PWD/.lua-jit/src" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "LUAJIT_EXE=$luajitExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+          & $luajitExe -e "assert(_VERSION == 'Lua 5.1'); assert(jit and jit.version:match('^LuaJIT 2%.1'))"
+          if ($LASTEXITCODE -ne 0) { throw "LuaJIT version verification failed" }
+          Write-Host "LuaJIT 2.1 verified at .lua-jit/src"
+      # --- Install LuaRocks for the fat-binary job ---
+      # gh-actions-lua left Lua 5.5.1 in .lua/; install LuaRocks for it.
+      # LuaRocks can then target other runtimes via --lua-dir flags.
+      - uses: luarocks/gh-actions-luarocks@95d2308a0aff36ad31ebadca493ed14853399842
+        with:
+          luaRocksVersion: "3.13.0"
       # --- Build the fat binary via the packaging script ---
       - name: Build fat binary rock
         shell: pwsh
@@ -155,57 +170,60 @@ jobs:
           if (!(Test-Path ./scripts/build-binary-rock.ps1)) {
             throw "scripts/build-binary-rock.ps1 not found. The packaging agent must provide this script."
           }
-          $lua55Headers = Join-Path $env:LUA55_ROOT "include"
-          if (!(Test-Path $lua55Headers)) {
-            # Fall back to searching common header locations
-            $lua55Headers = @(
-              (Join-Path $env:LUA55_ROOT "include"),
-              (Join-Path $env:LUA55_ROOT ".." "include"),
-              (Join-Path $env:LUA55_ROOT ".." ".." "include")
-            ) | Where-Object { Test-Path (Join-Path $_ "lua.h") } | Select-Object -First 1
-          }
-          if (!$lua55Headers) { throw "Lua 5.5 headers not found under $env:LUA55_ROOT" }
+          # Locate Lua 5.5 headers within the saved runtime root
+          $lua55Headers = @(
+            (Join-Path $PWD ".runtimes/lua55/include"),
+            (Join-Path $PWD ".runtimes/lua55"),
+            (Join-Path $PWD ".runtimes/lua55/..")
+          ) | Where-Object { Test-Path (Join-Path $_ "lua.h") } | Select-Object -First 1
+          if (!$lua55Headers) { throw "Lua 5.5 headers (lua.h) not found under .runtimes/lua55" }
           ./scripts/build-binary-rock.ps1 `
-            -Lua54Root $env:LUA54_ROOT `
-            -Lua55Root $env:LUA55_ROOT `
+            -Lua54Root ".runtimes/lua54" `
+            -Lua55Root ".runtimes/lua55" `
             -Lua55Headers $lua55Headers `
-            -LuaJitRoot $env:LUAJIT_ROOT `
+            -LuaJitRoot ".lua-jit/src" `
             -Output .artifacts/fat-binary
           if ($LASTEXITCODE -ne 0) { throw "build-binary-rock.ps1 failed" }
-      # --- Verify the fat binary exists ---
-      - name: Verify fat binary output
+      # --- Verify the fat binary rock was produced ---
+      - name: Verify fat binary rock output
         shell: pwsh
         run: |
           $outputDir = ".artifacts/fat-binary"
           if (!(Test-Path $outputDir)) { throw "Fat binary output directory not found: $outputDir" }
-          $files = Get-ChildItem $outputDir -Recurse -File
-          if ($files.Count -eq 0) { throw "No files produced in $outputDir" }
-          $files | ForEach-Object { Write-Host "Produced: $($_.FullName) ($($_.Length) bytes)" }
-      # --- Test the same fat binary against all three runtimes ---
-      - name: Test fat binary with Lua 5.4
+          $rockFiles = Get-ChildItem $outputDir -Recurse -Filter "*.rock" -File
+          if ($rockFiles.Count -eq 0) { throw "No .rock file produced in $outputDir" }
+          $rockFiles | ForEach-Object { Write-Host "Produced rock: $($_.FullName) ($($_.Length) bytes)" }
+      # --- Test the exact .rock against all three runtimes ---
+      - name: Test fat binary rock with Lua 5.4
         shell: pwsh
         run: |
+          $rock = Get-ChildItem .artifacts/fat-binary -Recurse -Filter "*.rock" -File | Select-Object -First 1
+          if (!$rock) { throw "No .rock file found for testing" }
           ./scripts/verify-fat-binary.ps1 `
             -Runtime "5.4" `
-            -LuaRoot $env:LUA54_ROOT `
-            -BinaryDir .artifacts/fat-binary
-          if ($LASTEXITCODE -ne 0) { throw "Fat binary test failed for Lua 5.4" }
-      - name: Test fat binary with Lua 5.5
+            -LuaRoot ".runtimes/lua54" `
+            -RockPath $rock.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Fat binary rock test failed for Lua 5.4" }
+      - name: Test fat binary rock with Lua 5.5
         shell: pwsh
         run: |
+          $rock = Get-ChildItem .artifacts/fat-binary -Recurse -Filter "*.rock" -File | Select-Object -First 1
+          if (!$rock) { throw "No .rock file found for testing" }
           ./scripts/verify-fat-binary.ps1 `
             -Runtime "5.5" `
-            -LuaRoot $env:LUA55_ROOT `
-            -BinaryDir .artifacts/fat-binary
-          if ($LASTEXITCODE -ne 0) { throw "Fat binary test failed for Lua 5.5" }
-      - name: Test fat binary with LuaJIT
+            -LuaRoot ".runtimes/lua55" `
+            -RockPath $rock.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Fat binary rock test failed for Lua 5.5" }
+      - name: Test fat binary rock with LuaJIT
         shell: pwsh
         run: |
+          $rock = Get-ChildItem .artifacts/fat-binary -Recurse -Filter "*.rock" -File | Select-Object -First 1
+          if (!$rock) { throw "No .rock file found for testing" }
           ./scripts/verify-fat-binary.ps1 `
             -Runtime "luajit" `
-            -LuaRoot $env:LUAJIT_ROOT `
-            -BinaryDir .artifacts/fat-binary
-          if ($LASTEXITCODE -ne 0) { throw "Fat binary test failed for LuaJIT" }
+            -LuaRoot ".lua-jit/src" `
+            -RockPath $rock.FullName
+          if ($LASTEXITCODE -ne 0) { throw "Fat binary rock test failed for LuaJIT" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: fat-binary
