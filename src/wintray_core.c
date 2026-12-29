@@ -266,18 +266,17 @@ static void tray_set_version(wt_tray *t) {
     t->version4 = 0;
 }
 
-/* Resolve a module path for icon resource extraction. A path that already
- * contains a directory separator or exists on disk is used as-is. A bare
- * DLL/EXE name (no separator, not found) is resolved in the Windows
- * System32 directory rather than through an arbitrary search path.
- * Returns a newly allocated wide string the caller must free, or NULL. */
-static wchar_t *resolve_module_path(const wchar_t *path) {
+/* Strictly resolve a module path for WT_ICON_RESOURCE. An explicit path
+ * (containing a directory separator) is used as-is. A bare DLL/EXE name
+ * is ALWAYS resolved under the Windows System32 directory, even if a
+ * same-name file exists in the current directory. Returns a newly
+ * allocated wide string the caller must free, or NULL. */
+static wchar_t *resolve_module_path_strict(const wchar_t *path) {
     wchar_t sys32[MAX_PATH];
     UINT len;
     size_t total;
     wchar_t *result;
-    if (wcschr(path, L'\\') || wcschr(path, L'/') ||
-        GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+    if (wcschr(path, L'\\') || wcschr(path, L'/')) {
         result = (wchar_t *)malloc((wcslen(path) + 1) * sizeof(wchar_t));
         if (result) wcscpy(result, path);
         return result;
@@ -305,7 +304,7 @@ static LPCTSTR system_icon_id(wt_system_icon name) {
 }
 
 /* Load an icon from a typed source. Sets *owned nonzero when the caller
- * must DestroyIcon the result ( LoadImageW / ExtractIconExW handles );
+ * must DestroyIcon the result (LoadImageW / ExtractIconExW handles);
  * LoadIconW shared handles are never owned. Returns NULL on failure and
  * sets the thread-local error. ExtractIconExW reads resources without
  * executing the module's code. */
@@ -318,31 +317,34 @@ static HICON load_icon_source(const wt_icon_source *src, int *owned) {
         LPCTSTR id = system_icon_id(src->u.system.name);
         if (!id) { set_error("invalid system icon name"); return NULL; }
         /* Shared handle: never DestroyIcon. */
-        return LoadIconW(NULL, id);
+        icon = LoadIconW(NULL, id);
+        if (!icon) { set_error_os("LoadIconW"); return NULL; }
+        return icon;
     }
     case WT_ICON_PATH: {
         const char *p = src->u.path.path;
-        wchar_t *wide, *resolved;
-        if (!p || !p[0])
-            return LoadIconW(NULL, IDI_APPLICATION);
+        wchar_t *wide;
+        if (!p || !p[0]) {
+            icon = LoadIconW(NULL, IDI_APPLICATION);
+            if (!icon) { set_error_os("LoadIconW(IDI_APPLICATION)"); return NULL; }
+            return icon;
+        }
         wide = utf8_to_wide(p);
         if (!wide) { set_error("invalid UTF-8 in icon path"); return NULL; }
         icon = (HICON)LoadImageW(NULL, wide, IMAGE_ICON, 0, 0,
                                  LR_LOADFROMFILE | LR_DEFAULTSIZE);
         if (icon) { free(wide); *owned = 1; return icon; }
-        /* Not a standalone ICO file; try as a DLL/EXE icon resource. */
-        resolved = resolve_module_path(wide);
-        free(wide);
-        if (!resolved) { set_error("out of memory"); return NULL; }
+        /* Not a standalone ICO file; try as a DLL/EXE icon resource
+         * using the path exactly as given (legacy string path behavior). */
         icon = NULL;
-        if (ExtractIconExW(resolved, 0, &icon, NULL, 1) == 1 &&
+        if (ExtractIconExW(wide, 0, &icon, NULL, 1) == 1 &&
             icon && (ULONG_PTR)icon > 1) {
-            free(resolved);
+            free(wide);
             *owned = 1;
             return icon;
         }
         if (icon && (ULONG_PTR)icon > 1) DestroyIcon(icon);
-        free(resolved);
+        free(wide);
         set_error("icon path is neither a loadable ICO nor a DLL/EXE "
                   "with an icon resource");
         return NULL;
@@ -361,7 +363,7 @@ static HICON load_icon_source(const wt_icon_source *src, int *owned) {
         }
         wide = utf8_to_wide(mod);
         if (!wide) { set_error("invalid UTF-8 in module name"); return NULL; }
-        resolved = resolve_module_path(wide);
+        resolved = resolve_module_path_strict(wide);
         free(wide);
         if (!resolved) { set_error("out of memory"); return NULL; }
         icon = NULL;
@@ -386,7 +388,6 @@ static HICON load_icon_source(const wt_icon_source *src, int *owned) {
  * the tray's diagnostic icon_path field. Returns a newly allocated
  * string (never NULL on success). */
 static wchar_t *describe_icon_source(const wt_icon_source *src) {
-    wchar_t buf[260];
     if (!src) {
         wchar_t *empty = (wchar_t *)malloc(sizeof(wchar_t));
         if (empty) empty[0] = L'\0';
@@ -648,6 +649,7 @@ static wt_tray *wt_create_internal(const char *tooltip,
         if (!icon) return NULL; /* error already set by load_icon_source */
     } else {
         icon = LoadIconW(NULL, IDI_APPLICATION);
+        if (!icon) { set_error_os("LoadIconW(IDI_APPLICATION)"); return NULL; }
         owned = 0;
     }
     t = (wt_tray *)calloc(1, sizeof *t);
@@ -767,6 +769,7 @@ int wt_set_icon_ex(wt_tray *t, const wt_icon_source *icon_src) {
         if (!icon) return 0; /* error already set, old icon untouched */
     } else {
         icon = LoadIconW(NULL, IDI_APPLICATION);
+        if (!icon) { set_error_os("LoadIconW(IDI_APPLICATION)"); return 0; }
         owned = 0;
     }
     desc = describe_icon_source(icon_src);
