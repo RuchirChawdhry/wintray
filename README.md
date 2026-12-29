@@ -8,13 +8,13 @@
 
 ## Installation
 
-WinTray is preparing its initial LuaRocks release. For Lua 5.4 x64 on Windows, install the current source from this checkout using a configured LuaRocks and MSVC environment:
+The [published WinTray 0.01-1 rock](https://luarocks.org/modules/ruchir/wintray) targets Windows x64 with Lua 5.4. Install with LuaRocks and the matching Lua headers, import library and MSVC toolchain:
 
 ```powershell
-luarocks make wintray-0.01-1.rockspec
+luarocks install wintray
 ```
 
-Once the initial package is published, use `luarocks install wintray`.
+The development branch builds against **Lua 5.4.9, Lua 5.5.1 and LuaJIT 2.1**, each with its own native ABI. The existing 0.01 package is unchanged. See the [runtime test matrix](docs/validation.md) to build the development version against another runtime.
 
 ## Build and test on Windows 11
 
@@ -26,7 +26,7 @@ task build
 task test
 ```
 
-The build pins and verifies Lua 5.4.9 from lua.org. The built 64-bit `wintray.dll` uses the same `lua54.dll` as the bundled test interpreter. This is a local development build, not yet a published LuaRocks package.
+The build pins and verifies Lua 5.4.9 from lua.org. The built 64-bit `wintray.dll` uses the same `lua54.dll` as the bundled test interpreter. For other runtimes, use the same local runtime-specific smoke test script CI runs.
 
 ## Quick start
 
@@ -89,7 +89,7 @@ Run the optional .NET test after building:
 dotnet run --project tests/embedded_dotnet/EmbedProbe.csproj -c Release -- "$PWD/build/Release/lua54.dll" "$PWD/build/Release"
 ```
 
-A matching Lua ABI and architecture are essential. The Windows x64 PUC Lua 5.4.9 build is the first verified target; Separate x64 builds for PUC Lua 5.5.1 and LuaJIT 2.1 also passed the same standalone tray lifecycle tests. See [validation and compatibility](docs/validation.md) for the verified matrix and build notes. A sandboxed host must explicitly permit native modules.
+A matching Lua ABI and architecture are essential. The Windows x64 PUC Lua 5.4.9 build is the first verified target; Separate x64 builds for PUC Lua 5.5.1 and LuaJIT 2.1 pass both standalone and embedded-host lifecycle tests. See [validation and compatibility](docs/validation.md) for the verified matrix and build notes. A sandboxed host must explicitly permit native modules.
 
 ## Scope and status
 

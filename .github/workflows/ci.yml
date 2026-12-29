@@ -4,6 +4,7 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -11,8 +12,8 @@ concurrency:
   group: wintray-ci-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  validate:
-    name: Windows build and LuaRocks smoke
+  package-smoke:
+    name: Windows build and LuaRocks 5.4 smoke
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -35,3 +36,56 @@ jobs:
       - name: Install WinTray into an isolated rock tree
         shell: pwsh
         run: ./scripts/verify-rock.ps1
+
+  runtime:
+    name: Native ABI (${{ matrix.runtime }})
+    runs-on: windows-2025
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runtime: '5.4'
+            version: '5.4.9'
+          - runtime: '5.5'
+            version: '5.5.1'
+          - runtime: luajit
+            version: '2.1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4
+        with:
+          arch: x64
+      - uses: luarocks/gh-actions-lua@56eba09993704b908cc3c7c2753e630d18cb9696
+        if: matrix.runtime != 'luajit'
+        with:
+          luaVersion: ${{ matrix.version }}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        if: matrix.runtime == 'luajit'
+        with:
+          repository: LuaJIT/LuaJIT
+          ref: b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+          path: .lua-jit
+          persist-credentials: false
+      - name: Build pinned LuaJIT using MSVC
+        if: matrix.runtime == 'luajit'
+        working-directory: .lua-jit/src
+        shell: cmd
+        run: msvcbuild.bat
+      - name: Build and run standalone and embedded tests
+        shell: pwsh
+        run: |
+          $runtime = '${{ matrix.runtime }}'
+          $root = if ($runtime -eq 'luajit') { '.lua-jit/src' } else { '.lua' }
+          ./scripts/test-runtime.ps1 -Runtime $runtime -LuaRoot $root
+  validate:
+    name: Windows build and LuaRocks smoke
+    needs: [package-smoke, runtime]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require all runtime and packaging checks
+        env:
+          PACKAGE_RESULT: ${{ needs.package-smoke.result }}
+          RUNTIME_RESULT: ${{ needs.runtime.result }}
+        run: test "$PACKAGE_RESULT" = success && test "$RUNTIME_RESULT" = success

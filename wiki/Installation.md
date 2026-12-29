@@ -1,14 +1,12 @@
 # Install and build WinTray
 
-The initial source rock targets Windows with PUC Lua 5.4 x64 and MSVC Build Tools (Windows SDK). Match the architecture and Lua ABI of the running interpreter. The registry release is not published yet.
+The published [WinTray 0.01-1 package](https://luarocks.org/modules/ruchir/wintray) targets Windows x64 with PUC Lua 5.4 and MSVC Build Tools (Windows SDK).
 
 ```powershell
-git clone https://github.com/RuchirChawdhry/wintray.git
-Set-Location wintray
-luarocks make wintray-0.01-1.rockspec
+luarocks install wintray
 ```
 
-Once published, install with `luarocks install wintray`. A compiler with matching Lua headers and import library is needed for source installation.
+Source builds on the development branch support Lua 5.4.9, Lua 5.5.1 and LuaJIT 2.1. Each requires its own runtime-matched WinTray DLL. See the [runtime test matrix](https://github.com/RuchirChawdhry/wintray/blob/main/docs/validation.md) for exact commands.
 
 For local development, CMake builds the pinned Lua 5.4.9 interpreter, native module, and embedded smoke host:
 

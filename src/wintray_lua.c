@@ -29,6 +29,10 @@
 
 #include "wintray_core.h"
 
+#if defined(WINTRAY_EXPECT_LUA_ABI) && LUA_VERSION_NUM != WINTRAY_EXPECT_LUA_ABI
+#error WinTray Lua header ABI does not match the selected runtime
+#endif
+
 /* ------------------------------------------------------------------ */
 /* Compatibility shim: Lua 5.1 (LuaJIT)                                */
 /* ------------------------------------------------------------------ */

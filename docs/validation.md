@@ -8,10 +8,10 @@ Verified on Windows 11 x64 with MSVC 19.51 / Windows SDK 10.0.26100, December 29
 | C host, Lua 5.4.9 | Statically linked WinTray, shared Lua DLL; luaL_requiref | Embedded lifecycle, same Lua VM still usable, host HWND sentinel and WM_QUIT preserved, no foreground change |
 | C host, Lua 5.4.9 | Static WinTray and static Lua, luaL_requiref | Same embedded smoke |
 | .NET 10 C# host | NativeLibrary loads actual lua54.dll; host opens Lua state and requires matching wintray.dll | Real lifecycle; same Lua VM and CLR host continue after close; host survives lua_close |
-| PUC Lua 5.5.1 x64 | Separate module against lua55.dll built from official source | Same standalone smoke lifecycle and malformed/fractional argument rejection |
-| LuaJIT 2.1 x64 | Separate module against lua51.dll from LuaJIT v2.1 | Same standalone smoke lifecycle and malformed/fractional argument rejection |
+| PUC Lua 5.5.1 x64 | Separate module against lua55.dll built from official source | Standalone smoke + embedded host lifecycle, sentinel/WM_QUIT and focus checks |
+| LuaJIT 2.1 x64 | Separate module against lua51.dll from LuaJIT v2.1 | Standalone smoke + embedded host lifecycle, sentinel/WM_QUIT and focus checks |
 
-No claim of x86/ARM64, Lua 5.1 PUC/5.2/5.3, or embedded LuaJIT until tested. A DLL compiled for one Lua ABI is not interchangeable with another ABI. Default CMake build uses pinned 5.4.9. LuaJIT does not require an FFI-enabled host, but native module loading must be allowed. For a Lua host using static linking or restricting DLL loading, the host must compile WinTray into its executable and register the module instead.
+No claim of x86/ARM64, Lua 5.1 PUC/5.2/5.3, until tested. A DLL compiled for one Lua ABI is not interchangeable with another ABI. Default CMake build uses pinned 5.4.9. LuaJIT does not require an FFI-enabled host, but native module loading must be allowed. For a Lua host using static linking or restricting DLL loading, the host must compile WinTray into its executable and register the module instead.
 
 ## Reproduce
 
@@ -49,4 +49,17 @@ Run `tests/smoke.lua` from the corresponding interpreter with its `package.cpath
 
 The normal CTest suite covers syntax, standalone native lifecycle and embedded host regression. It does not prove a balloon is visibly displayed, because Windows may suppress it. Real interactive clicking, keyboard navigation, native popup menu selection, DPI changes and Explorer restart/re-registration remain manual tests; we have not modified the system shell or display settings. Native menus are rendered by Windows, not a custom themed menu implementation.
 
-The module DLL itself is approximately 30–31 KiB (x64 Release; the Lua runtime is separate). It is not yet a published rock. Next distribution step: validate a rockspec per supported ABI and package source or matching binary modules with licensing and platform metadata.
+The module DLL itself is approximately 30–31 KiB (x64 Release; the Lua runtime is separate). The 0.01-1 LuaRocks release is live for Lua 5.4. Other ABIs are tested source builds on main; no new package has been published.
+
+
+## Repeatable runtime matrix
+
+CI uses the same PowerShell entry point for each runtime. Supply a matching MSVC-compatible x64 interpreter, headers, import library and DLL. The build checks the runtime version and header ABI, then executes syntax, standalone DLL load and embedded-host tests.
+
+```powershell
+./scripts/test-runtime.ps1 -Runtime '5.4' -LuaRoot C:/path/to/lua54
+./scripts/test-runtime.ps1 -Runtime '5.5' -LuaRoot C:/path/to/lua55
+./scripts/test-runtime.ps1 -Runtime 'luajit' -LuaRoot C:/path/to/LuaJIT/src
+```
+
+Use -Headers for nonstandard header directories. Build outputs are separated under .artifacts/runtime-tests. The GitHub release workflow requires all three jobs and the LuaRocks package smoke check to succeed before publishing.
