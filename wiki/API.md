@@ -29,6 +29,39 @@ assert(tray:close())
 
 Native failures return nil plus an error; malformed Lua arguments raise Lua errors. Event types include activate, context, double_click, menu and taskbar_created. In an existing GUI host, poll nonblocking.
 
+
+## Optional local mailslots (development branch)
+
+An OS-backed, one-way queue. No separate service, connection handshake, background thread, callback or automatic command execution. Loading WinTray opens no mailslot. The public 0.01 rock does not yet include this feature.
+
+Receiver:
+
+```lua
+local ms = require("wintray").mailslot
+local inbox = assert(ms.open("my-app")) -- default 4096 bytes
+local message, err = inbox:poll()      -- returns immediately
+if err then error(err) end
+if message then print(message) end
+assert(inbox:close())
+```
+
+Sender in another local process (no persistent connection):
+
+```lua
+assert(require("wintray").mailslot.send("my-app", "Build complete!"))
+```
+
+| API | Behavior |
+| --- | --- |
+| `mailslot.open(name, max_bytes?)` | Create one receiving slot; default 4096, range 1–65536 bytes |
+| `mailslot.send(name, bytes)` | Write a nonempty raw string/datagram, including embedded NUL; close the writer immediately |
+| `inbox:poll()` | Get one queued message, nil when empty, or nil,error on OS failure; never waits |
+| `inbox:close()` | Idempotently discard the inbox and pending messages |
+
+Names use 1–80 ASCII letters, digits, hyphens, underscores or dots; no slashes, remote paths or domain broadcasts. WinTray constructs the local endpoint `\\.\mailslot\WinTray\<name>` for interoperability with ordinary Win32 callers. The receiver uses the default Windows security descriptor; the send API does not authenticate peers or acknowledge application consumption. Treat all received bytes as untrusted data, and never automatically execute them. Duplicate receivers fail. A successful write means Windows accepted it, not that the other process handled it.
+
+In an existing UI loop, poll the inbox alongside tray events on your own timer and apply your own interpretation (e.g., updating a tooltip). Do not block the UI or spin continuously.
+
 ---
 
 [License](https://github.com/RuchirChawdhry/wintray/blob/main/LICENSE) · [Sitemap](https://ruchirchawdhry.github.io/wintray/sitemap.xml) · [Robots](https://ruchirchawdhry.github.io/wintray/robots.txt) · [LLMs](https://ruchirchawdhry.github.io/wintray/llms.txt)

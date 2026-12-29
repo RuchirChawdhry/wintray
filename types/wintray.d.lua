@@ -46,7 +46,17 @@
 ---        # retained so close() can be retried. Idempotent: returns
 ---        # true if already closed.
 
+---@class wintray.Mailslot
+---@field poll fun(self: wintray.Mailslot): string|nil, string? # Raw message, nil if empty
+---@field close fun(self: wintray.Mailslot): boolean|nil, string? # Idempotent
+
+---@class wintray.MailslotAPI
+---@field open fun(name: string, max_bytes: integer?): wintray.Mailslot|nil, string?
+---@field send fun(name: string, bytes: string): boolean|nil, string?
+
 local wintray = {}
+---@type wintray.MailslotAPI
+wintray.mailslot = {}
 
 ---Create a new system tray icon.
 ---@param opts wintray.Opts? # Optional initial configuration
