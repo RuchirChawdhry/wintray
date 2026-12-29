@@ -70,7 +70,7 @@ internal static class Program
             }
             else
             {
-                Console.WriteLine($"app_smoke.lua not found at {appScript}; skipping app smoke");
+                throw new FileNotFoundException("Required app smoke script not found", appScript);
             }
         }
         finally { close(vm); NativeLibrary.Free(dll); }

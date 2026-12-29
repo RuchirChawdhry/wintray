@@ -1,104 +1,80 @@
-# Build a single fat binary rock for WinTray containing native DLLs for
-# LuaJIT (5.1), PUC Lua 5.4, and PUC Lua 5.5, plus the pure-Lua wintray.app
-# layer, docs, types, and license.
-#
-# Usage:
-#   ./scripts/build-binary-rock.ps1 [-Lua54Root <path>] [-Lua55Root <path>]
-#                                   [-LuaJitRoot <path>] [-Output <path>]
-#
-# Defaults use the local development runtime roots. Each runtime root must
-# contain a matching lua.exe/luajit.exe, headers, import library and DLL.
-#
-# The script performs three FRESH CMake builds (one per ABI) into
-# .artifacts/binary-rock-build/, then assembles a type=none rockspec and
-# produces a single .rock file via "luarocks make".
-
 param(
-    [string]$Lua54Root = "C:/Users/Ruchir/AppData/Local/Programs/Lua/5.4.9",
+    [string]$Lua54Root = "$env:LOCALAPPDATA/Programs/Lua/5.4.9",
     [string]$Lua55Root = ".artifacts/lua55-probe",
-    [string]$Lua55Headers = ".artifacts/lua55-probe/lua-5.5.1/src",
+    [string]$Lua55Headers = "",
     [string]$LuaJitRoot = ".artifacts/luajit-v2.1/src",
     [string]$Output = ".artifacts/binary-rock"
 )
-
-$ErrorActionPreference = "Stop"
+$ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$repo = (Resolve-Path -LiteralPath $repo).Path
-$buildRoot = Join-Path $repo ".artifacts/binary-rock-build"
-$stage = Join-Path $repo ".artifacts/binary-rock-stage"
-if ($Output -match "^[A-Za-z]:") {
-    $outDir = $Output
-} else {
-    $outDir = Join-Path $repo $Output
+function Resolve-Root([string]$Path) {
+    (Resolve-Path -LiteralPath ([IO.Path]::GetFullPath($Path, $repo))).Path
 }
-
-if (Test-Path $buildRoot) { Remove-Item -Recurse -Force $buildRoot }
-if (Test-Path $stage)     { Remove-Item -Recurse -Force $stage }
-New-Item -ItemType Directory -Force -Path $buildRoot, $stage, $outDir | Out-Null
-
-# Resolve runtime roots to absolute paths.
-function Resolve-Root([string]$p) {
-    if ($p -match "^[A-Za-z]:") { return (Resolve-Path -LiteralPath $p).Path }
-    return (Resolve-Path -LiteralPath (Join-Path $repo $p)).Path
-}
-$Lua54Root  = Resolve-Root $Lua54Root
-$Lua55Root  = Resolve-Root $Lua55Root
+$Lua54Root = Resolve-Root $Lua54Root
+$Lua55Root = Resolve-Root $Lua55Root
 $LuaJitRoot = Resolve-Root $LuaJitRoot
+if (!$Lua55Headers) {
+    $Lua55Headers = @("$Lua55Root/include", "$Lua55Root/src", "$Lua55Root/lua-5.5.1/src", $Lua55Root) |
+        Where-Object { Test-Path -LiteralPath "$_/lua.h" } | Select-Object -First 1
+}
+if (!$Lua55Headers) { throw "Lua 5.5 headers not found; supply -Lua55Headers" }
 $Lua55Headers = Resolve-Root $Lua55Headers
-
-# ---------------------------------------------------------------------------
-# 1. Fresh CMake build per ABI
-# ---------------------------------------------------------------------------
-
-function Build-Abi([string]$runtime, [string]$root, [string]$headers = "") {
-    $build = Join-Path $buildRoot $runtime
-    Write-Host "=== Building $runtime from $root ==="
-    $args = @("-S", $repo, "-B", $build, "-A", "x64",
-              "-DWINTRAY_LUA_ROOT=$root", "-DWINTRAY_LUA_ABI=$runtime")
-    if ($headers) { $args += "-DWINTRAY_LUA_HEADERS=$headers" }
-    & cmake @args | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "CMake configure failed for $runtime" }
-    & cmake --build $build --config Release --target wintray | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "CMake build failed for $runtime" }
-    $dll = Join-Path $build "Release/wintray.dll"
-    if (!(Test-Path $dll)) { throw "Missing wintray.dll for $runtime" }
+$outDir = [IO.Path]::GetFullPath($Output, $repo)
+$stage = Join-Path $repo (".artifacts/rock-stage-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage, $outDir -Force | Out-Null
+$specs = @(Get-ChildItem -LiteralPath $repo -Filter 'wintray-*.rockspec' -File)
+if ($specs.Count -ne 1 -or $specs[0].Name -notmatch '^wintray-(\d+\.\d+(?:\.\d+)?)-(\d+)\.rockspec$') {
+    throw 'Expected exactly one versioned release rockspec'
+}
+$version = $Matches[1]; $revision = $Matches[2]; $rockVersion = "$version-$revision"
+function Invoke-Checked([string]$Exe, [string[]]$Arguments) {
+    & $Exe @Arguments | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "$Exe failed (exit $LASTEXITCODE)" }
+}
+function Build-Abi([string]$Runtime, [string]$Root, [string]$Headers = '') {
+    $build = Join-Path $stage "build-$Runtime"
+    $arguments = @('-S', $repo, '-B', $build, '-A', 'x64', "-DWINTRAY_LUA_ROOT=$Root", "-DWINTRAY_LUA_ABI=$Runtime")
+    if ($Headers) { $arguments += "-DWINTRAY_LUA_HEADERS=$Headers" }
+    Invoke-Checked cmake $arguments
+    Invoke-Checked cmake @('--build', $build, '--config', 'Release', '--target', 'wintray', '--parallel')
+    $dll = Join-Path $build 'Release/wintray.dll'
+    if (!(Test-Path -LiteralPath $dll)) { throw "Missing DLL for $Runtime" }
     return $dll
 }
-
-$dll54  = Build-Abi "5.4"   $Lua54Root
-$dll55  = Build-Abi "5.5"   $Lua55Root  $Lua55Headers
-$dllJit = Build-Abi "luajit" $LuaJitRoot
-
-# ---------------------------------------------------------------------------
-# 2. Stage files for the type=none rock
-# ---------------------------------------------------------------------------
-
-Write-Host "=== Staging files ==="
-Copy-Item $dll54  (Join-Path $stage "core54.dll")
-Copy-Item $dll55  (Join-Path $stage "core55.dll")
-Copy-Item $dllJit (Join-Path $stage "corejit.dll")
-Copy-Item (Join-Path $repo "scripts/wintray-loader.lua") (Join-Path $stage "wintray.lua")
-Copy-Item (Join-Path $repo "lua/wintray/app.lua") (Join-Path $stage "app.lua")
-Copy-Item (Join-Path $repo "LICENSE") (Join-Path $stage "LICENSE")
-
-# Copy docs and types directories.
-foreach ($dir in @("docs", "types")) {
-    $src = Join-Path $repo $dir
-    if (Test-Path $src) {
-        Copy-Item -Recurse $src (Join-Path $stage $dir)
-    }
+$packageDir = Join-Path $stage 'package'
+New-Item -ItemType Directory -Path $packageDir | Out-Null
+Copy-Item -LiteralPath (Build-Abi '5.4' $Lua54Root) -Destination "$packageDir/core54.dll"
+Copy-Item -LiteralPath (Build-Abi '5.5' $Lua55Root $Lua55Headers) -Destination "$packageDir/core55.dll"
+Copy-Item -LiteralPath (Build-Abi 'luajit' $LuaJitRoot) -Destination "$packageDir/corejit.dll"
+Copy-Item -LiteralPath "$repo/scripts/wintray-loader.lua" -Destination "$packageDir/wintray.lua"
+Copy-Item -LiteralPath "$repo/lua/wintray/app.lua" -Destination "$packageDir/app.lua"
+Copy-Item -LiteralPath "$repo/LICENSE" -Destination $packageDir
+foreach ($dir in @('docs', 'examples', 'types')) { Copy-Item -LiteralPath "$repo/$dir" -Destination "$packageDir/$dir" -Recurse }
+@"
+rockspec_format = "3.0"
+package = "wintray"
+version = "$rockVersion"
+source = { url = "git+https://github.com/RuchirChawdhry/wintray.git", tag = "v$version" }
+description = { summary = "Native Windows notification-area icons and menus for Lua", homepage = "https://ruchirchawdhry.github.io/wintray/", license = "MIT" }
+supported_platforms = { "windows" }
+dependencies = { "lua >= 5.1, < 5.6" }
+build = {
+    type = "none",
+    install = {
+        lua = { wintray = "wintray.lua", ["wintray.app"] = "app.lua" },
+        lib = { ["wintray.core54"] = "core54.dll", ["wintray.core55"] = "core55.dll", ["wintray.corejit"] = "corejit.dll" },
+        conf = { "LICENSE" }
+    },
+    copy_directories = { "docs", "examples", "types" }
 }
-
-# ---------------------------------------------------------------------------
-# 3. Create the binary rock
-# ---------------------------------------------------------------------------
-
-Write-Host "=== Creating binary rock ==="
-$createRockScript = Join-Path $repo "scripts/create-rock.py"
-$outputRock = Join-Path $outDir "wintray-0.2-1.win32-x86_64.rock"
-
-& python $createRockScript $stage $outputRock
-if ($LASTEXITCODE -ne 0) { throw "create-rock.py failed" }
-
-Write-Host "Binary rock: $outputRock"
-Write-Host "Done. Build artifacts in $buildRoot, staging in $stage, output in $outDir"
+"@ | Set-Content -LiteralPath "$packageDir/$($specs[0].Name)" -Encoding utf8NoBOM
+$tree = Join-Path $stage 'tree'
+Push-Location -LiteralPath $packageDir
+try {
+    Invoke-Checked luarocks @("--tree=$tree", 'make', $specs[0].Name)
+    Invoke-Checked luarocks @("--tree=$tree", 'pack', 'wintray', $rockVersion)
+    $rock = Join-Path $packageDir "wintray-$rockVersion.win32-x86_64.rock"
+    if (!(Test-Path -LiteralPath $rock)) { throw "LuaRocks did not produce the expected Windows x64 archive" }
+    Copy-Item -LiteralPath $rock -Destination $outDir -Force
+    Get-FileHash -LiteralPath (Join-Path $outDir (Split-Path $rock -Leaf)) -Algorithm SHA256 | Out-Host
+} finally { Pop-Location }

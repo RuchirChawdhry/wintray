@@ -70,7 +70,7 @@ if ok_app then
     results.app = true
     print("ok - require('wintray.app') + app lifecycle")
 else
-    print("warn - require('wintray.app') not available: " .. tostring(app_or_err))
+    error("FAIL: cannot require('wintray.app'): " .. tostring(app_or_err))
     results.app = false
 end
 

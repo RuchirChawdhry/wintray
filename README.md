@@ -43,6 +43,8 @@ $env:LUA_PATH_5_4 = "$PWD/lua/?.lua;$PWD/lua/?/init.lua;;"
 ./build/Release/lua.exe examples/quickstart.lua
 ```
 
+For release developers, use the PowerShell-based Taskfile: **task release:local** configures, builds, runs native and .NET host tests, builds the binary rock and verifies it in three fresh LuaRocks trees. Use **task package:binary**, **task package:verify** or **task test:embedded** individually. Override runtime roots via LUA54_ROOT, LUA55_ROOT, LUAJIT_ROOT and optional LUA55_HEADERS Task variables. **task package:source** separately exercises the source rockspec with a configured compiler.
+
 The icon may appear under Windows' notification-area overflow caret. Right-click it to open the menu and choose Quit to remove the icon.
 
 For lower-level control, the native `wintray` module is also available:

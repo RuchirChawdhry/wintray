@@ -4,6 +4,11 @@ vars:
   CONFIG: Release
   ARCH: x64
   BUILD_DIR: build
+  LUA54_ROOT: '{{default (printf "%s/Programs/Lua/5.4.9" .LOCALAPPDATA) .LUA54_ROOT}}'
+  LUA55_ROOT: '{{default ".artifacts/lua55-probe" .LUA55_ROOT}}'
+  LUAJIT_ROOT: '{{default ".artifacts/luajit-v2.1/src" .LUAJIT_ROOT}}'
+  LUA55_HEADERS: '{{default "" .LUA55_HEADERS}}'
+  ROCK_DIR: '{{default ".artifacts/binary-rock" .ROCK_DIR}}'
 
 tasks:
   default:
@@ -14,33 +19,61 @@ tasks:
       - task: test
 
   configure:
-    desc: Configure CMake (MSVC + Windows SDK, pinned Lua 5.4.9 with SHA256 check)
+    desc: Configure CMake
     cmds:
-      - cmake -S . -B {{.BUILD_DIR}} -A {{.ARCH}}
+      - pwsh -NoProfile -Command 'cmake -S . -B "{{.BUILD_DIR}}" -A "{{.ARCH}}"; exit $LASTEXITCODE'
 
   build:
-    desc: Build Lua runtimes, interpreter, wintray module and tests
+    desc: Build WinTray and tests
     cmds:
-      - cmake --build {{.BUILD_DIR}} --config {{.CONFIG}}
+      - pwsh -NoProfile -Command 'cmake --build "{{.BUILD_DIR}}" --config "{{.CONFIG}}" --parallel; exit $LASTEXITCODE'
 
   test:
-    desc: Run the CTest suite
+    desc: Run the native CTest suite
     cmds:
-      - ctest --test-dir {{.BUILD_DIR}} -C {{.CONFIG}} --output-on-failure
+      - pwsh -NoProfile -Command 'ctest --test-dir "{{.BUILD_DIR}}" -C "{{.CONFIG}}" --no-tests=error --output-on-failure; exit $LASTEXITCODE'
 
   smoke:
-    desc: Run only the tray smoke tests (skip unless the native module is built)
+    desc: Run the real tray smoke tests
     cmds:
-      - ctest --test-dir {{.BUILD_DIR}} -C {{.CONFIG}} -R smoke --output-on-failure
+      - pwsh -NoProfile -Command 'ctest --test-dir "{{.BUILD_DIR}}" -C "{{.CONFIG}}" -R smoke --no-tests=error --output-on-failure; exit $LASTEXITCODE'
 
   lua:
-    desc: Build only the pinned Lua 5.4.9 interpreter
+    desc: Build only the pinned Lua interpreter
     cmds:
-      - cmake --build {{.BUILD_DIR}} --config {{.CONFIG}} --target lua
+      - pwsh -NoProfile -Command 'cmake --build "{{.BUILD_DIR}}" --config "{{.CONFIG}}" --target lua; exit $LASTEXITCODE'
 
   test:runtime:
-    desc: Test an installed Lua runtime (RUNTIME=5.4|5.5|luajit, LUA_ROOT=path)
+    desc: Build and test a runtime (RUNTIME=5.4|5.5|luajit, LUA_ROOT=path, optional HEADERS=path)
     requires:
       vars: [RUNTIME, LUA_ROOT]
     cmds:
-      - pwsh -NoProfile -File scripts/test-runtime.ps1 -Runtime "{{.RUNTIME}}" -LuaRoot "{{.LUA_ROOT}}"
+      - pwsh -NoProfile -File scripts/test-runtime.ps1 -Runtime "{{.RUNTIME}}" -LuaRoot "{{.LUA_ROOT}}" {{if .HEADERS}}-Headers "{{.HEADERS}}"{{end}}
+
+  test:embedded:
+    desc: Prove the .NET 10 host can create and close a real WinTray app
+    cmds:
+      - pwsh -NoProfile -Command '$output = dotnet run --project tests/embedded_dotnet/EmbedProbe.csproj -c Release -- "{{.BUILD_DIR}}/{{.CONFIG}}/lua54.dll" "{{.BUILD_DIR}}/{{.CONFIG}}" 2>&1; $exit = $LASTEXITCODE; $output | Out-Host; if ($exit -ne 0 -or ($output -join [Environment]::NewLine) -notmatch "app smoke completed inside CLR host") { exit 1 }'
+
+  package:binary:
+    desc: Build one compiler-free LuaRocks archive for all three Lua ABIs
+    cmds:
+      - pwsh -NoProfile -File scripts/build-binary-rock.ps1 -Lua54Root "{{.LUA54_ROOT}}" -Lua55Root "{{.LUA55_ROOT}}" -LuaJitRoot "{{.LUAJIT_ROOT}}" -Output "{{.ROCK_DIR}}" {{if .LUA55_HEADERS}}-Lua55Headers "{{.LUA55_HEADERS}}"{{end}}
+
+  package:verify:
+    desc: Install the exact binary rock to three fresh trees and test real tray lifecycle
+    cmds:
+      - pwsh -NoProfile -File scripts/verify-rock-matrix.ps1 -Lua54Root "{{.LUA54_ROOT}}" -Lua55Root "{{.LUA55_ROOT}}" -LuaJitRoot "{{.LUAJIT_ROOT}}" -RockDir "{{.ROCK_DIR}}"
+
+  package:source:
+    desc: Test the source rockspec against Lua 5.4 using the current compiler toolchain
+    cmds:
+      - pwsh -NoProfile -File scripts/verify-rock.ps1 -LuaRoot "{{.LUA54_ROOT}}"
+
+  release:local:
+    desc: Build, test and package locally (does not publish)
+    cmds:
+      - task: default
+      - task: test:embedded
+      - task: package:binary
+      - task: package:verify
