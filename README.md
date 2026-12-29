@@ -1,6 +1,20 @@
-# lua-wintray
+# WinTray
 
-**Give your Lua scripts and Lua-powered applications a native Windows notification-area icon.** A small C extension wraps the supported Win32 tray API, and a Lua-facing userdata provides icon, tooltip, menu, notification and event handling. No GUI framework, LuaJIT FFI, or background Lua VM is required.
+<p align="center"><img src="assets/icon.svg" alt="WinTray native Windows notification area icon" width="144"></p>
+
+**Native Windows system tray icons, menus and notifications for Lua.** A small C extension wraps the supported Win32 tray API, and a Lua-facing userdata provides icon, tooltip, menu, notification and event handling. No GUI framework, LuaJIT FFI, or background Lua VM is required.
+
+[Documentation](https://ruchirchawdhry.github.io/wintray/) · [API](wiki/API.md) · [Embedding guide](docs/embedding.md)
+
+## Installation
+
+WinTray is preparing its initial LuaRocks release. For Lua 5.4 x64 on Windows, install the current source from this checkout using a configured LuaRocks and MSVC environment:
+
+```powershell
+luarocks make wintray-0.1.0-1.rockspec
+```
+
+Once the initial package is published, use `luarocks install wintray`.
 
 ## Build and test on Windows 11
 
@@ -80,3 +94,5 @@ A matching Lua ABI and architecture are essential. The Windows x64 PUC Lua 5.4.9
 ## Scope and status
 
 The current module uses real Windows notification-area icons and native menus (not a custom skin engine). It attempts to restore icons when Explorer broadcasts TaskbarCreated, and queues events rather than invoking Lua from a WindowProc. Interactive menu selection, high-DPI custom icon resources, Explorer restart, and other Lua runtime/architecture combinations require further manual verification. Balloon appearance is governed by Windows settings; a successful API call does not guarantee a notification is displayed.
+
+<p align="center"><a href="LICENSE">License</a> · <a href="https://ruchirchawdhry.github.io/wintray/sitemap.xml">Sitemap</a> · <a href="https://ruchirchawdhry.github.io/wintray/robots.txt">Robots</a> · <a href="https://ruchirchawdhry.github.io/wintray/llms.txt">LLMs</a></p>
