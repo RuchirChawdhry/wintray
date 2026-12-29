@@ -91,6 +91,18 @@ dotnet run --project tests/embedded_dotnet/EmbedProbe.csproj -c Release -- "$PWD
 
 A matching Lua ABI and architecture are essential. The Windows x64 PUC Lua 5.4.9 build is the first verified target; Separate x64 builds for PUC Lua 5.5.1 and LuaJIT 2.1 pass both standalone and embedded-host lifecycle tests. See [validation and compatibility](docs/validation.md) for the verified matrix and build notes. A sandboxed host must explicitly permit native modules.
 
+## Optional local IPC (development branch)
+
+```lua
+local ms = require("wintray").mailslot
+local inbox = assert(ms.open("my-app"))
+assert(ms.send("my-app", "Ready")) -- another local process can send this too
+assert(inbox:poll() == "Ready")
+assert(inbox:close())
+```
+
+A one-way, binary-safe Windows mailslot queue using native Win32 APIs. No service, named pipes, protocol or automatic dispatch. See the [API reference](wiki/API.md#optional-local-mailslots-development-branch). The existing 0.01 LuaRocks package is unchanged.
+
 ## Scope and status
 
 The current module uses real Windows notification-area icons and native menus (not a custom skin engine). It attempts to restore icons when Explorer broadcasts TaskbarCreated, and queues events rather than invoking Lua from a WindowProc. Interactive menu selection, high-DPI custom icon resources, Explorer restart, and other Lua runtime/architecture combinations require further manual verification. Balloon appearance is governed by Windows settings; a successful API call does not guarantee a notification is displayed.

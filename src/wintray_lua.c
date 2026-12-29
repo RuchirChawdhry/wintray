@@ -23,6 +23,8 @@
 #include <string.h>
 #include <stdlib.h>
 #include <limits.h>
+#include <windows.h>
+#include <wchar.h>
 
 #include <lua.h>
 #include <lauxlib.h>
@@ -526,6 +528,157 @@ static int wt_l_tostring(lua_State *L) {
     return 1;
 }
 
+
+/* Opt-in local, single-receiver mailslots. No tray HWND, worker, protocol,
+ * or Lua callback is created by loading WinTray. Payloads are opaque bytes. */
+#define WT_MAILSLOT_METATABLE "wintray.mailslot"
+#define WT_MAILSLOT_NAME_MAX 80
+#define WT_MAILSLOT_DEFAULT 4096
+#define WT_MAILSLOT_MAX 65536
+#define WT_MAILSLOT_PREFIX L"\\\\.\\mailslot\\WinTray\\"
+
+typedef struct { HANDLE handle; DWORD max_message; } wt_lua_slot;
+
+static void wt_slot_path(lua_State *L, int idx, wchar_t *path) {
+    size_t len, i, prefix = wcslen(WT_MAILSLOT_PREFIX);
+    const char *name = wt_lua_checkstring(L, idx, &len);
+    luaL_argcheck(L, len > 0 && len <= WT_MAILSLOT_NAME_MAX, idx,
+                  "slot name must contain 1-80 characters");
+    wcscpy_s(path, prefix + WT_MAILSLOT_NAME_MAX + 1, WT_MAILSLOT_PREFIX);
+    for (i = 0; i < len; i++) {
+        char c = name[i];
+        luaL_argcheck(L, (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                     (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.',
+                     idx, "slot names use only A-Z, a-z, 0-9, -, _, .");
+        path[prefix + i] = (wchar_t)c;
+    }
+    path[prefix + len] = L'\0';
+    luaL_argcheck(L, strcmp(name, ".") != 0 && strcmp(name, "..") != 0,
+                  idx, "invalid slot name");
+}
+
+static int wt_slot_error(lua_State *L, const char *operation, DWORD code) {
+    lua_pushnil(L);
+    lua_pushfstring(L, "%s failed (Win32 error %d)", operation, (int)code);
+    return 2;
+}
+
+static wt_lua_slot *wt_slot_check(lua_State *L) {
+    return (wt_lua_slot *)luaL_checkudata(L, 1, WT_MAILSLOT_METATABLE);
+}
+
+static int wt_slot_open(lua_State *L) {
+    wchar_t path[sizeof(WT_MAILSLOT_PREFIX) / sizeof(wchar_t) + WT_MAILSLOT_NAME_MAX];
+    DWORD max_message = (DWORD)(lua_isnoneornil(L, 2) ? WT_MAILSLOT_DEFAULT :
+        wt_lua_int_range(L, 2, 1, WT_MAILSLOT_MAX, "maximum message size"));
+    wt_slot_path(L, 1, path);
+    wt_lua_slot *slot = (wt_lua_slot *)lua_newuserdata(L, sizeof(*slot));
+    slot->handle = INVALID_HANDLE_VALUE;
+    slot->max_message = max_message;
+    luaL_getmetatable(L, WT_MAILSLOT_METATABLE);
+    lua_setmetatable(L, -2);
+    /* Timeout zero: ReadFile never waits for a message. Default Windows ACL. */
+    slot->handle = CreateMailslotW(path, max_message, 0, NULL);
+    if (slot->handle == INVALID_HANDLE_VALUE)
+        return wt_slot_error(L, "CreateMailslotW", GetLastError());
+    return 1;
+}
+
+static int wt_slot_send(lua_State *L) {
+    wchar_t path[sizeof(WT_MAILSLOT_PREFIX) / sizeof(wchar_t) + WT_MAILSLOT_NAME_MAX];
+    size_t len;
+    DWORD wrote = 0, code = 0;
+    wt_slot_path(L, 1, path);
+    luaL_argcheck(L, lua_type(L, 2) == LUA_TSTRING, 2, "raw string expected");
+    const char *payload = lua_tolstring(L, 2, &len);
+    luaL_argcheck(L, len > 0 && len <= WT_MAILSLOT_MAX, 2,
+                  "payload must contain 1-65536 bytes");
+    HANDLE h = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE)
+        return wt_slot_error(L, "CreateFileW(mailslot)", GetLastError());
+    BOOL ok = WriteFile(h, payload, (DWORD)len, &wrote, NULL);
+    if (!ok) code = GetLastError();
+    CloseHandle(h);
+    if (!ok) return wt_slot_error(L, "WriteFile(mailslot)", code);
+    if (wrote != (DWORD)len) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "mailslot short write");
+        return 2;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int wt_slot_poll(lua_State *L) {
+    wt_lua_slot *slot = wt_slot_check(L);
+    DWORD size = 0, count = 0, got = 0;
+    luaL_argcheck(L, slot->handle != INVALID_HANDLE_VALUE, 1, "mailslot is closed");
+    if (!GetMailslotInfo(slot->handle, NULL, &size, &count, NULL))
+        return wt_slot_error(L, "GetMailslotInfo", GetLastError());
+    if (size == MAILSLOT_NO_MESSAGE || count == 0) {
+        lua_pushnil(L);
+        return 1;
+    }
+    if (size > slot->max_message) {
+        lua_pushnil(L);
+        lua_pushliteral(L, "mailslot message exceeds configured maximum");
+        return 2;
+    }
+    /* Lua-owned scratch buffer, safe even if lua_pushlstring raises. */
+    char *buffer = (char *)lua_newuserdata(L, size ? size : 1);
+    if (!ReadFile(slot->handle, buffer, size ? size : 1, &got, NULL))
+        return wt_slot_error(L, "ReadFile(mailslot)", GetLastError());
+    lua_pushlstring(L, buffer, got);
+    return 1;
+}
+
+static int wt_slot_close(lua_State *L) {
+    wt_lua_slot *slot = wt_slot_check(L);
+    if (slot->handle != INVALID_HANDLE_VALUE) {
+        if (!CloseHandle(slot->handle))
+            return wt_slot_error(L, "CloseHandle(mailslot)", GetLastError());
+        slot->handle = INVALID_HANDLE_VALUE;
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+
+static int wt_slot_gc(lua_State *L) {
+    wt_lua_slot *slot = wt_slot_check(L);
+    if (slot->handle != INVALID_HANDLE_VALUE) {
+        CloseHandle(slot->handle);
+        slot->handle = INVALID_HANDLE_VALUE;
+    }
+    return 0;
+}
+
+static const luaL_Reg wt_slot_methods[] = {
+    {"poll", wt_slot_poll}, {"close", wt_slot_close}, {NULL, NULL}
+};
+static const luaL_Reg wt_slot_functions[] = {
+    {"open", wt_slot_open}, {"send", wt_slot_send}, {NULL, NULL}
+};
+
+static void wt_slot_register(lua_State *L) {
+    if (luaL_newmetatable(L, WT_MAILSLOT_METATABLE)) {
+        lua_pushvalue(L, -1);
+        lua_setfield(L, -2, "__index");
+        luaL_setfuncs(L, wt_slot_methods, 0);
+        lua_pushcfunction(L, wt_slot_gc);
+        lua_setfield(L, -2, "__gc");
+#if LUA_VERSION_NUM >= 504
+        lua_pushcfunction(L, wt_slot_close);
+        lua_setfield(L, -2, "__close");
+#endif
+        lua_pushboolean(L, 0);
+        lua_setfield(L, -2, "__metatable");
+    }
+    lua_pop(L, 1);
+    luaL_newlib(L, wt_slot_functions);
+    lua_setfield(L, -2, "mailslot");
+}
+
 /* ------------------------------------------------------------------ */
 /* Module registration                                                 */
 /* ------------------------------------------------------------------ */
@@ -583,5 +736,6 @@ int luaopen_wintray(lua_State *L) {
 
     /* Create the module table. */
     luaL_newlib(L, wt_module_funcs);
+    wt_slot_register(L);
     return 1;
 }

@@ -63,3 +63,5 @@ CI uses the same PowerShell entry point for each runtime. Supply a matching MSVC
 ```
 
 Use -Headers for nonstandard header directories. Build outputs are separated under .artifacts/runtime-tests. The GitHub release workflow requires all three jobs and the LuaRocks package smoke check to succeed before publishing.
+
+Mailslot regression tests cover actual cross-process send/receive, FIFO, binary payloads, empty polls, duplicate receivers, bounded messages, invalid names, close and GC on each supported runtime.

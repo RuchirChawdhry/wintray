@@ -193,5 +193,13 @@ if(BUILD_TESTING)
                 --unset=LUA_CPATH_5_1 --unset=LUA_CPATH_5_4 --unset=LUA_CPATH_5_5
                 "LUA_CPATH=$<TARGET_FILE_DIR:wintray>/?.dll"
                 "${WINTRAY_LUA_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/smoke.lua")
+        add_test(NAME mailslot_smoke
+            COMMAND ${CMAKE_COMMAND} -E env
+                --unset=LUA_CPATH_5_1 --unset=LUA_CPATH_5_4 --unset=LUA_CPATH_5_5
+                "LUA_CPATH=$<TARGET_FILE_DIR:wintray>/?.dll"
+                "${WINTRAY_LUA_EXE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/mailslot_smoke.lua"
+                "${WINTRAY_LUA_EXE}")
+        set_tests_properties(mailslot_smoke PROPERTIES TIMEOUT 20)
+
     endif()
 endif()
