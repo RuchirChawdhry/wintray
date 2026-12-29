@@ -1,0 +1,21 @@
+{
+  "name": "wintray-site",
+  "private": true,
+  "scripts": {
+    "build": "node prepare.mjs && next build --webpack && node verify.mjs",
+    "dev": "next dev"
+  },
+  "dependencies": {
+    "@tailwindcss/postcss": "4.3.5",
+    "fumadocs-core": "17.0.7",
+    "fumadocs-ui": "17.0.7",
+    "lucide-react": "1.96.0",
+    "next": "16.5.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "remark-gfm": "4.0.1",
+    "shiki": "4.8.2",
+    "tailwindcss": "4.3.5"
+  }
+}

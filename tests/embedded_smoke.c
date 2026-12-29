@@ -1,6 +1,6 @@
 /* Embedded host smoke test for lua-wintray (Windows only).
  *
- * Embeds a Lua 5.4 state, statically registers the wintray module with
+ * Embeds a Lua 5.4, 5.5 or LuaJIT state, statically registers the wintray module with
  * luaL_requiref(L, "wintray", luaopen_wintray, 1) (no wintray.dll needed on
  * disk), runs the shared tests/smoke.lua script against a real tray icon,
  * then verifies the host keeps executing: the Lua state remains usable after
@@ -28,6 +28,10 @@
 #include <lua.h>
 #include <lauxlib.h>
 #include <lualib.h>
+
+#ifndef LUA_OK
+#define LUA_OK 0
+#endif
 
 /* Provided by src/wintray_lua.c, linked in statically via wintray_static. */
 extern int luaopen_wintray(lua_State *L);
@@ -126,10 +130,23 @@ int main(int argc, char **argv)
 
     /* Static/embedded registration: the module is linked into this host and
      * published in package.loaded, so require("wintray") never hits disk. */
+#if LUA_VERSION_NUM == 501
+    /* LuaJIT uses the 5.1 API: publish the module in package.loaded and _G. */
+    luaopen_wintray(L);
+    lua_pushvalue(L, -1);
+    lua_setglobal(L, "wintray");
+    lua_getglobal(L, "package");
+    lua_getfield(L, -1, "loaded");
+    lua_pushvalue(L, -3);
+    lua_setfield(L, -2, "wintray");
+    lua_pop(L, 3);
+#else
     luaL_requiref(L, "wintray", luaopen_wintray, 1);
     lua_pop(L, 1);
+#endif
 
-    check(lua_getglobal(L, "wintray") == LUA_TTABLE,
+    lua_getglobal(L, "wintray");
+    check(lua_istable(L, -1),
           "wintray registered as a global table");
     lua_pop(L, 1);
 

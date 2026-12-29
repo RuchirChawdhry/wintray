@@ -1,10 +1,12 @@
 # Release notes and compatibility
 
-## 0.01 candidate
+## 0.01 — published
 
-First public version planned. The Windows x64 build was tested with PUC Lua 5.4.9, and earlier development probes validated standalone PUC Lua 5.5.1 and LuaJIT 2.1 as separate native builds.
+[GitHub v0.01](https://github.com/RuchirChawdhry/wintray/releases/tag/v0.01) and [LuaRocks 0.01-1](https://luarocks.org/modules/ruchir/wintray/0.01-1) are live. The release package is for Lua 5.4 on Windows x64.
 
-The initial LuaRocks recipe deliberately supports Lua 5.4. A DLL from one Lua ABI cannot be used in another. The Windows module is not yet published to LuaRocks; track future versions on [GitHub Releases](https://github.com/RuchirChawdhry/wintray/releases).
+## Development branch
+
+The same standalone and embedded-host tests run for all three supported runtimes: Lua 5.4.9, Lua 5.5.1 and LuaJIT 2.1. Each runtime needs a separate ABI-matched native build. The expanded matrix is a development change, not a new public release.
 
 [Validation matrix](https://github.com/RuchirChawdhry/wintray/blob/main/docs/validation.md) documents test scope, including interactive cases still to verify.
 

@@ -4,7 +4,7 @@
     "C",
     "Lua"
   ],
-  "runtimePlatform": "Windows 11; PUC Lua 5.4 initial rock; matching ABI for embedded hosts",
+  "runtimePlatform": "Windows 11; PUC Lua 5.4 initial rock; development ABI matrix Lua 5.4, Lua 5.5, LuaJIT 2.1",
   "pageTypes": {
     "API": "APIReference"
   }

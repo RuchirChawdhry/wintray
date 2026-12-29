@@ -1,6 +1,6 @@
 # Embedding lua-wintray
 
-lua-wintray is a Windows notification-area (system tray) module built with the standard Lua C API. The default build targets PUC Lua 5.4.9; independently compiled Lua 5.5.1 and LuaJIT 2.1 x64 modules also passed the standalone lifecycle smoke. Each needs its own matched ABI build.
+lua-wintray is a Windows notification-area (system tray) module built with the standard Lua C API. The default build targets PUC Lua 5.4.9; Lua 5.5.1 and LuaJIT 2.1 x64 modules also pass the standalone and embedded lifecycle tests. Each needs its own matched ABI build.
 The native core (`src/wintray_core.c`) and Lua binding (`src/wintray_lua.c`)
 implement the contract in `src/wintray_core.h`. This document describes how a
 host program or standalone interpreter consumes the module.
@@ -16,7 +16,7 @@ In both models the module contains **no Lua runtime of its own**. It operates
 only on the `lua_State` supplied by the host/interpreter. Do not bundle a
 private copy of Lua into `wintray.dll`.
 
-With `luaL_requiref(..., glb=1)` the module is published in `package.loaded`
+With `luaL_requiref(..., glb=1)` on Lua 5.4/5.5, or explicit registration in `package.loaded` and `_G` on LuaJIT, the module is published in `package.loaded`
 (and as a global), so the same Lua code — including `tests/smoke.lua` — works
 unchanged in both models via `require("wintray")`.
 
@@ -27,9 +27,7 @@ All of the following must match, or the process will crash or misbehave:
 - **Architecture**: host exe, `wintray.dll` and `lua54.dll` must all be x64
   (or all x86). CMake defaults here to `-A x64`; keep interpreter, module and
   host on the same arch.
-- **Lua version/ABI**: module and host must use the same Lua 5.4 ABI
-  (`LUA_VERSION_NUM 504`). This project pins PUC Lua 5.4.9, hash-verified at
-  configure time.
+- **Lua version/ABI**: module and host must use the same ABI: Lua 5.4 (504), Lua 5.5 (505), or LuaJIT (501). The bundled default pins Lua 5.4.9.
 - **C runtime**: match runtime configurations where practical; never pass CRT-owned allocations or FILE handles across incompatible runtime boundaries. WinTray keeps its native allocations inside its module.
 - **One Lua runtime per process**: the dynamic module must link the *same*
   `lua54.dll` as the interpreter (same file on disk), not just the same
