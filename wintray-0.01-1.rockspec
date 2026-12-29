@@ -1,9 +1,9 @@
 rockspec_format = "3.0"
 package = "wintray"
-version = "0.1.0-1"
+version = "0.01-1"
 source = {
   url = "git+https://github.com/RuchirChawdhry/wintray.git",
-  tag = "v0.1.0"
+  tag = "v0.01"
 }
 description = {
   summary = "Native Windows notification-area icons and menus for Lua",

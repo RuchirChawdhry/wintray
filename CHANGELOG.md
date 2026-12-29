@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.1.0 candidate)
+## Unreleased (0.01 candidate)
 
 - Native Windows system tray icon and popup menu API for Lua.
 - Tooltips, notifications, visibility, queued mouse and menu events.

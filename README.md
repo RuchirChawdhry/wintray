@@ -11,7 +11,7 @@
 WinTray is preparing its initial LuaRocks release. For Lua 5.4 x64 on Windows, install the current source from this checkout using a configured LuaRocks and MSVC environment:
 
 ```powershell
-luarocks make wintray-0.1.0-1.rockspec
+luarocks make wintray-0.01-1.rockspec
 ```
 
 Once the initial package is published, use `luarocks install wintray`.

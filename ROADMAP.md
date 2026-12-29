@@ -1,6 +1,6 @@
 # Roadmap
 
-## 0.1.0 — Native system tray library
+## 0.01 — Native system tray library
 
 - [x] Win32 core, native icon and context menu, event queue and lifetime management
 - [x] Standalone and embedded host smoke tests

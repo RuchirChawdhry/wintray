@@ -5,7 +5,7 @@ The initial source rock targets Windows with PUC Lua 5.4 x64 and MSVC Build Tool
 ```powershell
 git clone https://github.com/RuchirChawdhry/wintray.git
 Set-Location wintray
-luarocks make wintray-0.1.0-1.rockspec
+luarocks make wintray-0.01-1.rockspec
 ```
 
 Once published, install with `luarocks install wintray`. A compiler with matching Lua headers and import library is needed for source installation.

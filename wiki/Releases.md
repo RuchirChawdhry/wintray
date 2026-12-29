@@ -1,6 +1,6 @@
 # Release notes and compatibility
 
-## 0.1.0 candidate
+## 0.01 candidate
 
 First public version planned. The Windows x64 build was tested with PUC Lua 5.4.9, and earlier development probes validated standalone PUC Lua 5.5.1 and LuaJIT 2.1 as separate native builds.
 

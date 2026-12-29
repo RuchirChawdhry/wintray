@@ -1,7 +1,7 @@
 name: WinTray release
 on:
   push:
-    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+    tags: ['v[0-9]*.[0-9]*']
   workflow_dispatch:
 permissions:
   contents: read
@@ -14,7 +14,7 @@ jobs:
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e0af803
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
       - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4
@@ -30,7 +30,7 @@ jobs:
         shell: pwsh
         run: |
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
-          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected semantic version tag' }
+          if ($version -notmatch '^\d+\.\d+(\.\d+)?$') { throw 'Expected numeric version tag (e.g. v0.01 or v1.2.3)' }
           $spec = "wintray-$version-1.rockspec"
           if (!(Test-Path $spec)) { throw "Missing $spec" }
           luarocks lint $spec
