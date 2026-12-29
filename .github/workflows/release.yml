@@ -21,6 +21,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      # --- Download the validated fat binary rock from the CI run ---
+      # The ci.yml fat-binary job already built and tested this rock.
+      # Reuse it instead of rebuilding to avoid duplicate builds.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: fat-binary
+          path: .artifacts/fat-binary
+      - name: Verify downloaded fat binary rock
+        shell: pwsh
+        run: |
+          $rockFiles = @(Get-ChildItem .artifacts/fat-binary -Recurse -Filter "wintray-*.win32-x86_64.rock" -File)
+          if ($rockFiles.Count -ne 1) { throw "Expected exactly one Windows x64 binary rock" }
+          $rockFiles | ForEach-Object { Write-Host "Found binary rock: $($_.FullName) ($($_.Length) bytes)" }
+          # Copy to repo root for the rocks artifact
+          foreach ($rock in $rockFiles) {
+            Copy-Item $rock.FullName $PWD -Force
+          }
+      # --- Set up Lua 5.4.9 + LuaRocks for source rock build ---
       - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4
         with:
           arch: x64
@@ -30,31 +48,21 @@ jobs:
       - uses: luarocks/gh-actions-luarocks@95d2308a0aff36ad31ebadca493ed14853399842
         with:
           luaRocksVersion: "3.13.0"
-      - name: Build source and binary rocks and exercise clean install
+      - name: Build source rock and exercise clean install
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           if ($version -notmatch '^\d+\.\d+(\.\d+)?$') { throw 'Expected numeric version tag (e.g. v0.01 or v1.2.3)' }
           $spec = "wintray-$version-1.rockspec"
           if (!(Test-Path $spec)) { throw "Missing $spec" }
           luarocks lint $spec
           if ($LASTEXITCODE -ne 0) { throw 'lint failed' }
-          $tree = Join-Path $PWD '.artifacts/rocks'
-          luarocks --tree=$tree make $spec
-          if ($LASTEXITCODE -ne 0) { throw 'make failed' }
-          $env:LUA_CPATH="$tree/lib/lua/5.4/?.dll"
-          lua tests/smoke.lua
-          if ($LASTEXITCODE -ne 0) { throw 'smoke failed' }
+
+          # Build and validate the source archive via the same isolated verifier.
           luarocks pack $spec
-          if ($LASTEXITCODE -ne 0) { throw 'pack failed' }
-          luarocks --tree=$tree pack wintray "$version-1"
-          if ($LASTEXITCODE -ne 0) { throw 'binary pack failed' }
-          $clean = Join-Path $PWD '.artifacts/clean-rocks'
-          luarocks --tree=$clean install "wintray-$version-1.src.rock"
-          if ($LASTEXITCODE -ne 0) { throw 'source install failed' }
-          $env:LUA_CPATH="$clean/lib/lua/5.4/?.dll"
-          lua tests/smoke.lua
-          if ($LASTEXITCODE -ne 0) { throw 'installed smoke failed' }
+          if ($LASTEXITCODE -ne 0) { throw 'source pack failed' }
+          ./scripts/verify-fat-binary.ps1 -Runtime "5.4" -LuaRoot ".lua" -RockPath "wintray-$version-1.src.rock"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: rocks
@@ -79,7 +87,7 @@ jobs:
       - uses: luarocks/gh-actions-luarocks@95d2308a0aff36ad31ebadca493ed14853399842
         with:
           luaRocksVersion: "3.13.0"
-      - name: Upload verified package to LuaRocks
+      - name: Upload source rock to LuaRocks
         env:
           LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
         run: |
@@ -87,7 +95,135 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           test -n "$LUAROCKS_API_KEY" || { echo "::error::Set LUAROCKS_API_KEY in the publishing environment"; exit 1; }
           luarocks upload "wintray-$version-1.rockspec" "wintray-$version-1.src.rock" --temp-key "$LUAROCKS_API_KEY"
+      - name: Upload binary rock via LuaRocks registry API
+        env:
+          LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          rockspec_version="$version-1"
+          test -n "$LUAROCKS_API_KEY" || { echo "::error::Set LUAROCKS_API_KEY in the publishing environment"; exit 1; }
+
+          # --- Find the exact binary rock file (not .src.rock) ---
+          binary_rock=""
+          for f in wintray-$version-1.*.rock; do
+            if [[ "$f" != *.src.rock ]]; then
+              binary_rock="$f"
+              break
+            fi
+          done
+          if [ -z "$binary_rock" ] || [ ! -f "$binary_rock" ]; then
+            echo "::error::Binary rock file not found for version $rockspec_version"
+            exit 1
+          fi
+          echo "Found binary rock: $binary_rock"
+
+          # Compute local sha256 for later comparison
+          local_sha256=$(sha256sum "$binary_rock" | awk '{print $1}')
+          echo "Local sha256: $local_sha256"
+
+          # --- Step 1: Check rockspec via registry API ---
+          # Uses --fail-with-body so HTTP errors are surfaced; -sS for silent but show errors.
+          # Do NOT dump the full response; extract only needed fields.
+          http_code=$(curl --fail-with-body -sS -o /tmp/check_response.json -w "%{http_code}" \
+            -X POST "https://luarocks.org/api/1/bearer/check_rockspec" \
+            -H "Authorization: Bearer $LUAROCKS_API_KEY" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            -d "package=wintray&version=$rockspec_version") || {
+            echo "::error::check_rockspec request failed (HTTP $http_code)"
+            # Do not dump authenticated responses.
+            exit 1
+          }
+
+          # Validate no errors in response
+          if jq -e '.errors' /tmp/check_response.json > /dev/null 2>&1; then
+            echo "::error::Registry API returned errors"
+            # Do not dump authenticated responses.
+            exit 1
+          fi
+
+          # Parse .version.id and assert it is numeric
+          rock_id=$(jq -r '.version.id // empty' /tmp/check_response.json)
+          if [ -z "$rock_id" ] || ! [[ "$rock_id" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not parse numeric .version.id from response"
+            jq '.version.id // "null"' /tmp/check_response.json
+            exit 1
+          fi
+          echo "Got numeric rock version ID: $rock_id"
+
+          # --- Step 2: Upload the binary rock via multipart POST ---
+          http_code=$(curl --fail-with-body -sS -o /tmp/upload_response.json -w "%{http_code}" \
+            -X POST "https://luarocks.org/api/1/bearer/upload_rock/$rock_id" \
+            -H "Authorization: Bearer $LUAROCKS_API_KEY" \
+            -F "rock_file=@$binary_rock") || {
+            echo "::error::upload_rock request failed (HTTP $http_code)"
+            # Do not dump authenticated responses.
+            exit 1
+          }
+
+          # Validate no errors in upload response
+          if jq -e '.errors' /tmp/upload_response.json > /dev/null 2>&1; then
+            echo "::error::Registry API upload returned errors"
+            # Do not dump authenticated responses.
+            exit 1
+          fi
+          echo "Binary rock uploaded successfully (ID: $rock_id)"
+
+          # --- Step 3: Validate arch and hash in the upload response ---
+          # The upload response should contain rock metadata including arch and sha256.
+          rock_arch=$(jq -r '.rock.arch // empty' /tmp/upload_response.json)
+          if [ "$rock_arch" != "win32-x86_64" ] && [ "$rock_arch" != "win64-x86_64" ]; then
+            echo "::error::Unexpected rock arch: $rock_arch (expected win32-x86_64 or win64-x86_64)"
+            exit 1
+          fi
+          echo "Rock arch validated: $rock_arch"
+
+          rock_sha256=$(jq -r '.rock.sha256 // empty' /tmp/upload_response.json)
+          if [ -n "$rock_sha256" ] && [ "$rock_sha256" != "$local_sha256" ]; then
+            echo "::error::SHA256 mismatch: registry=$rock_sha256 local=$local_sha256"
+            exit 1
+          fi
+          if [ -z "$rock_sha256" ]; then
+            echo "::warning::Registry did not return sha256; proceeding with manifest download verification"
+          else
+            echo "SHA256 validated: $rock_sha256"
+          fi
+
+          # --- Step 4: Verify real download via manifest URL with bounded retry ---
+          # Construct the manifest URL: https://luarocks.org/manifests/<user>/<filename>
+          # The LuaRocks username for this project is "ruchir".
+          manifest_url="https://luarocks.org/manifests/ruchir/$binary_rock"
+          echo "Verifying published rock via manifest download..."
+
+          max_retries=3
+          retry_count=0
+          download_ok=false
+          while [ $retry_count -lt $max_retries ]; do
+            retry_count=$((retry_count + 1))
+            if curl --fail-with-body -sS -o /tmp/downloaded_rock.rock "$manifest_url" 2>/dev/null; then
+              downloaded_sha256=$(sha256sum /tmp/downloaded_rock.rock | awk '{print $1}')
+              if [ "$downloaded_sha256" = "$local_sha256" ]; then
+                echo "Manifest download verified: sha256 matches ($downloaded_sha256)"
+                download_ok=true
+                break
+              else
+                echo "::warning::Downloaded hash mismatch on attempt $retry_count (local=$local_sha256 downloaded=$downloaded_sha256)"
+              fi
+            else
+              echo "::warning::Manifest download failed on attempt $retry_count"
+            fi
+            sleep 2
+          done
+
+          if [ "$download_ok" != "true" ]; then
+            echo "::error::Could not verify published rock via manifest download after $max_retries attempts"
+            exit 1
+          fi
+
+          echo "Registry upload and verification complete."
+          rm -f /tmp/check_response.json /tmp/upload_response.json /tmp/downloaded_rock.rock
       - name: Publish GitHub release
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.rock *.rockspec
