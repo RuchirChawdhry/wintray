@@ -1,0 +1,11 @@
+{
+  "description": "Native Windows system tray library for Lua and embedded Lua hosts.",
+  "programmingLanguage": [
+    "C",
+    "Lua"
+  ],
+  "runtimePlatform": "Windows 11; PUC Lua 5.4 initial rock; matching ABI for embedded hosts",
+  "pageTypes": {
+    "API": "APIReference"
+  }
+}

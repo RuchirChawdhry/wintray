@@ -1,0 +1,91 @@
+name: WinTray documentation
+on:
+  push:
+    branches: [main]
+    paths: ['wiki/**', 'website/**', 'assets/**', 'schema.json', 'scripts/website_metadata.py', '.github/workflows/website.yml']
+  pull_request:
+    paths: ['wiki/**', 'website/**', 'assets/**', 'schema.json', 'scripts/website_metadata.py', '.github/workflows/website.yml']
+  schedule:
+    - cron: '24 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: wintray-pages-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    name: Build and verify documentation
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e0af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e0af803
+        with:
+          repository: RuchirChawdhry/ci-workflows
+          ref: 038bfa3d5432c43c7719668443d2026bb1aa5ad5
+          path: .ci-workflows
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          enable-cache: false
+      - name: Prepare shared Astro Starlight and agent files
+        env:
+          DESCRIPTION: ${{ github.event.repository.description }}
+        run: |
+          set -euo pipefail
+          SITE="$RUNNER_TEMP/wiki-docs"
+          mkdir -p "$SITE/src/styles" "$SITE/public"
+          cp .ci-workflows/templates/wiki-docs/astro.config.mjs "$SITE/"
+          cp .ci-workflows/website/package.json .ci-workflows/website/package-lock.json "$SITE/"
+          cp .ci-workflows/website/src/content.config.ts "$SITE/src/"
+          cp .ci-workflows/website/src/styles/starlight.css "$SITE/src/styles/"
+          uv run --no-project --with-requirements .ci-workflows/scripts/markdown-requirements.txt python .ci-workflows/scripts/wiki_docs.py --wiki wiki --site "$SITE" --origin https://ruchirchawdhry.github.io/wintray/ --repo https://github.com/RuchirChawdhry/wintray --description "$DESCRIPTION"
+          cp -R website/public/. "$SITE/public/"
+          cp assets/social-preview.png assets/icon.svg "$SITE/public/"
+          cp "$SITE/public/llms-full.txt" "$SITE/public/llms-all.txt"
+          printf 'DOCS_SITE=https://ruchirchawdhry.github.io\nDOCS_BASE=/wintray\n' >> "$GITHUB_ENV"
+      - name: Generate release feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: uv run --no-project --with-requirements .ci-workflows/scripts/feed-requirements.txt python .ci-workflows/scripts/rss.py project --output "$RUNNER_TEMP/wiki-docs/public/feed.rss"
+      - name: Generate Pinterest feed
+        uses: RuchirChawdhry/ci-workflows/actions/pinterest-feed@038bfa3d5432c43c7719668443d2026bb1aa5ad5
+        with:
+          manifest-path: website/pinterest.json
+          output-path: ${{ runner.temp }}/wiki-docs/public/pinterest.rss
+          site-dir: ${{ runner.temp }}/wiki-docs/public
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+      - name: Build docs
+        run: |
+          npm ci --prefix "$RUNNER_TEMP/wiki-docs" --no-audit --no-fund
+          npm --prefix "$RUNNER_TEMP/wiki-docs" run build
+      - name: Generate structure and verify discovery
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          uv run --no-project --with-requirements .ci-workflows/scripts/markdown-requirements.txt python .ci-workflows/scripts/structured_data.py wiki --dist "$RUNNER_TEMP/wiki-docs/dist" --origin "$DOCS_SITE$DOCS_BASE/"
+          python3 .ci-workflows/scripts/validate_wiki_docs.py "$RUNNER_TEMP/wiki-docs/dist" "$DOCS_SITE$DOCS_BASE/"
+          python3 scripts/website_metadata.py "$RUNNER_TEMP/wiki-docs/dist"
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5
+        with:
+          path: ${{ runner.temp }}/wiki-docs/dist
+  deploy:
+    name: Deploy WinTray site
+    needs: build
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5

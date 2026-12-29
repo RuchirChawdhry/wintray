@@ -1,0 +1,5 @@
+- [Home](Home)
+- [Installation](Installation)
+- [API](API)
+- [Embedding](Embedding)
+- [Releases](Releases)
