@@ -8,13 +8,15 @@
 
 ## Installation
 
-Install with LuaRocks on Windows x64:
+Starting with 0.2, the Windows x64 binary rock supports PUC Lua 5.4/5.5 and LuaJIT 2.1; LuaRocks selects the matching native module automatically within the rock, no compiler needed. 0.01-1 only supports 5.4.
+
+After release, install the 0.2 rock with:
 
 ```powershell
-luarocks install wintray
+luarocks install wintray 0.2-1
 ```
 
-The intended binary is preferred on Windows x64. The final registry status is not yet published — the 0.01-1 rock targets Lua 5.4; the development branch (v0.2) builds against **Lua 5.4.9, Lua 5.5.1 and LuaJIT 2.1**, each with its own native ABI. See the [runtime test matrix](docs/validation.md) to build the development version against another runtime.
+If a prebuilt binary is unavailable for your platform or Lua version, LuaRocks falls back to building from source — you'll need a C compiler and the matching Lua headers. No guarantee is made for unsupported runtimes or architectures; see the [runtime test matrix](docs/validation.md) for verified combinations.
 
 ## Quick start
 
