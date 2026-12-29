@@ -22,11 +22,35 @@
 ---@field enabled boolean? # Default true when omitted
 ---@field checked boolean? # Default false when omitted
 
+---Named system icon for the {system=...} table form.
+---@alias wintray.SystemIcon
+---| "application"  # IDI_APPLICATION
+---| "information"  # IDI_INFORMATION
+---| "warning"      # IDI_WARNING
+---| "error"        # IDI_ERROR
+---| "question"     # IDI_QUESTION
+---| "shield"       # IDI_SHIELD
+
+---Typed icon source table for wintray.new{icon=...} and tray:set_icon(...).
+---Exactly one form must be present; mixing forms or unknown keys are errors.
+---@class wintray.IconSource
+---@field system wintray.SystemIcon? # Named shared system icon (LoadIconW)
+---@field dll string?                # DLL/EXE name or path; bare names resolve
+---                                  # strictly under System32 (not cwd)
+---@field index integer?             # Zero-based resource ordinal (>= 0);
+---                                  # required when dll is present
+
+---Icon argument accepted by wintray.new{icon=...} and tray:set_icon(...).
+---@alias wintray.IconArg
+---| string              # File path to ICO or DLL/EXE (legacy string form)
+---| wintray.IconSource  # Typed table form
+
 ---Options accepted by wintray.new(). All fields optional.
 ---@class wintray.Opts
----@field tooltip string?  # Initial tooltip text (UTF-8, no embedded NUL)
----@field icon string?     # Icon file path; empty/NIL uses system default
----@field guid string?     # Stable application-owned GUID string
+---@field tooltip string?      # Initial tooltip text (UTF-8, no embedded NUL)
+---@field icon wintray.IconArg? # Icon source; omitted/nil/empty uses the
+---                             # shared system default icon
+---@field guid string?         # Stable application-owned GUID string
 
 ---A system tray icon. Create with wintray.new().
 ---Thread-affine: ALL operations including close() and __gc must be
@@ -35,7 +59,10 @@
 ---reliable cleanup; __gc is best-effort only.
 ---@class wintray.Tray
 ---@field set_tooltip fun(self: wintray.Tray, tooltip: string): boolean|nil, string?
----@field set_icon fun(self: wintray.Tray, icon_path: string): boolean|nil, string?
+---@field set_icon fun(self: wintray.Tray, icon: wintray.IconArg): boolean|nil, string?
+---        # Argument is required (nil/missing is an error). Empty string
+---        # selects the default system icon. On failure the previous
+---        # icon is preserved (transactional).
 ---@field set_visible fun(self: wintray.Tray, visible: boolean): boolean|nil, string?
 ---@field set_menu fun(self: wintray.Tray, items: wintray.MenuItem[]): boolean|nil, string?
 ---@field notify fun(self: wintray.Tray, title: string, body: string): boolean|nil, string?

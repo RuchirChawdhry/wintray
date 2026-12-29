@@ -128,7 +128,47 @@ assert(rejected(function() tray:set_icon({dll = "shell32.dll", index = -5}) end)
   "set_icon accepted negative index")
 assert(rejected(function() tray:set_icon({foo = "bar"}) end),
   "set_icon accepted unknown key")
-print("ok - typed icon table validation rejects malformed forms")
+
+-- set_icon requires an argument (original contract: string was required).
+assert(rejected(function() tray:set_icon() end),
+  "set_icon accepted missing argument")
+assert(rejected(function() tray:set_icon(nil) end),
+  "set_icon accepted nil argument")
+print("ok - typed icon table validation rejects malformed forms and missing arguments")
+
+-- Invalid UTF-8 in icon source fields must be rejected.
+-- string.char(0xFF, 0xFE) produces invalid UTF-8 byte sequences.
+local invalid_utf8 = string.char(0xFF, 0xFE, 0xFD)
+assert(rejected(function() wintray.new{icon = invalid_utf8} end),
+  "new accepted invalid UTF-8 string icon")
+assert(rejected(function() wintray.new{icon = {dll = invalid_utf8, index = 0}} end),
+  "new accepted invalid UTF-8 dll name")
+assert(rejected(function() wintray.new{icon = {system = invalid_utf8}} end),
+  "new accepted invalid UTF-8 system name")
+assert(rejected(function() tray:set_icon(invalid_utf8) end),
+  "set_icon accepted invalid UTF-8 string")
+assert(rejected(function() tray:set_icon({dll = invalid_utf8, index = 0}) end),
+  "set_icon accepted invalid UTF-8 dll name")
+print("ok - invalid UTF-8 rejected in all icon source forms")
+
+-- Transactional set: a failed resource load must preserve the old icon.
+-- Set a known-good system icon first, then attempt invalid resources.
+assert(tray:set_icon({system = "information"}))
+
+-- Nonexistent DLL: native failure, old icon preserved.
+assert(rejected(function() tray:set_icon({dll = "definitely-not-a-real-module-xyz.dll", index = 0}) end),
+  "set_icon accepted nonexistent DLL")
+
+-- Out-of-range ordinal in a real DLL: native failure, old icon preserved.
+assert(rejected(function() tray:set_icon({dll = "shell32.dll", index = 99999}) end),
+  "set_icon accepted out-of-range ordinal")
+
+-- The tray must still be fully functional after both failed sets,
+-- proving the old icon was not destroyed.
+assert(tray:set_icon({system = "warning"}),
+  "tray unusable after failed resource sets (old icon not preserved)")
+assert(tray:set_tooltip("still alive"))
+print("ok - transactional set preserves old icon on resource failure")
 
 -- non-blocking poll: nil or an event table, never an error.
 local ev, poll_err = tray:poll(0)

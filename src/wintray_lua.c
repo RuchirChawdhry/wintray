@@ -340,12 +340,15 @@ static int wt_l_set_tooltip(lua_State *L) {
 static int wt_l_set_icon(lua_State *L) {
     lua_wintray_t *ud = wt_lua_checktray(L, 1);
     wt_icon_source icon_src;
-    wt_icon_source *icon_ptr = NULL;
 
-    if (wt_lua_parse_icon_source(L, 2, &icon_src))
-        icon_ptr = &icon_src;
+    /* The original contract required a string argument; nil or a missing
+     * argument is an error. An empty string selects the default icon. */
+    luaL_argcheck(L, !lua_isnoneornil(L, 2), 2,
+                  "icon source argument is required");
 
-    if (!wt_set_icon_ex(ud->tray, icon_ptr))
+    wt_lua_parse_icon_source(L, 2, &icon_src);
+
+    if (!wt_set_icon_ex(ud->tray, &icon_src))
         return wt_lua_push_error(L, "wt_set_icon_ex failed");
 
     lua_pushboolean(L, 1);

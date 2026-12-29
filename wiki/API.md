@@ -20,12 +20,32 @@ assert(tray:close())
 | --- | --- |
 | `wintray.new{tooltip, icon, guid}` | Create icon |
 | `tray:set_tooltip(text)` | Set display tooltip |
-| `tray:set_icon(path)` | Update image path |
+| `tray:set_icon(icon)` | Update icon (string path or typed table) |
 | `tray:set_visible(bool)` | Hide/show |
 | `tray:set_menu(items)` | Set native menu; ID 0 is separator |
 | `tray:notify(title, body)` | Shell balloon (OS settings apply) |
 | `tray:poll(timeout_ms)` | Receive queued event; 0 nonblocking; -1 waits |
 | `tray:close()` | Close explicitly on owner thread |
+
+### Icon sources
+
+The `icon` field in `wintray.new{...}` and the argument to `tray:set_icon(...)` accept:
+
+| Form | Description |
+| --- | --- |
+| `"C:/path/to/icon.ico"` | File path to an ICO file or DLL/EXE (legacy string form) |
+| `""` | Shared system default icon |
+| omitted or `nil` (in `new` only) | Shared system default icon |
+| `{system = "information"}` | Named shared system icon via `LoadIconW` |
+| `{dll = "shell32.dll", index = 0}` | Zero-based icon resource ordinal via `ExtractIconExW` |
+
+**System icon names** (`system` field): `application`, `information`, `warning`, `error`, `question`, `shield`. These are shared handles and are never destroyed.
+
+**DLL/EXE resource** (`dll` + `index` fields): `index` is a zero-based ordinal (must be >= 0). Bare DLL/EXE names (no path separator) resolve strictly under the Windows System32 directory, even if a same-name file exists in the current directory. Explicit paths containing `\` or `/` are used as-is. The module is read for resources only; its code is never executed.
+
+**Validation**: icon tables are strictly checked. Mixing `system` with `dll`/`index`, unknown keys, missing `dll`/`index` pairs, negative or non-integer `index`, wrong types, embedded NUL, and invalid UTF-8 are all rejected with Lua errors.
+
+**Transactional set**: `tray:set_icon(...)` requires an argument (nil/missing is an error). On any failure the previous icon is preserved unchanged.
 
 Native failures return nil plus an error; malformed Lua arguments raise Lua errors. Event types include activate, context, double_click, menu and taskbar_created. In an existing GUI host, poll nonblocking.
 

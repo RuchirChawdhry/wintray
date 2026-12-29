@@ -64,14 +64,27 @@ The icon may appear under Windows' notification-area overflow caret. Right-click
 
 | Method | Purpose |
 |---|---|
-| `wintray.new{tooltip, icon, guid}` | Create an icon; optional UTF-8 tooltip, icon file path, stable app-owned GUID |
+| `wintray.new{tooltip, icon, guid}` | Create an icon; optional UTF-8 tooltip, icon source, stable app-owned GUID |
 | `tray:set_tooltip(text)` | Update tooltip |
-| `tray:set_icon(path)` | Update icon; empty path selects default system icon |
+| `tray:set_icon(icon)` | Update icon; accepts a file path string or a typed table (see below); empty string selects default |
 | `tray:set_visible(bool)` | Hide/show the tray icon |
 | `tray:set_menu(items)` | Set native menu entries (positive IDs; 0 is separator; enabled/checked optional) |
 | `tray:notify(title, body)` | Send a notification-area balloon through the shell, respecting quiet time |
 | `tray:poll(timeout_ms)` | Receive the next queued event; 0 is non-blocking, -1 waits |
 | `tray:close()` | Remove icon and release resources; safe to call twice on owner thread |
+
+### Icon sources
+
+`icon` in `wintray.new{...}` and the argument to `tray:set_icon(...)` accept:
+
+| Form | Description |
+|---|---|
+| `"path/to/icon.ico"` | File path to an ICO file or DLL/EXE (legacy string form) |
+| `""` or omitted/`nil` (in `new`) | Shared system default icon |
+| `{system = "information"}` | Named system icon: `application`, `information`, `warning`, `error`, `question`, `shield` |
+| `{dll = "shell32.dll", index = 0}` | Zero-based icon resource ordinal from a DLL/EXE. Bare names resolve strictly under System32; explicit paths (with `\` or `/`) are used as-is |
+
+`set_icon` requires an argument (nil/missing is an error). On any failure the previous icon is preserved. LuaLS annotations: `types/wintray.d.lua`.
 
 Native failures return `nil, error_message`; invalid arguments raise Lua errors. Events carry `type`, `id`, and anchor `x/y`. Event types include activate, context, double_click, menu, and taskbar_created. LuaLS annotations are in `types/wintray.d.lua`.
 
