@@ -92,6 +92,17 @@ static int host_drain(void)
 int main(int argc, char **argv)
 {
     const char *script = argc > 1 ? argv[1] : "tests/smoke.lua";
+    /* Derive the wintray.app smoke script path by replacing the filename. */
+    char app_script[MAX_PATH];
+    const char *last_sep = strrchr(script, '\\');
+    if (!last_sep) last_sep = strrchr(script, '/');
+    if (last_sep) {
+        size_t dir_len = (size_t)(last_sep - script + 1);
+        _snprintf_s(app_script, sizeof app_script, _TRUNCATE,
+                    "%.*sapp_smoke.lua", (int)dir_len, script);
+    } else {
+        strcpy_s(app_script, sizeof app_script, "tests/app_smoke.lua");
+    }
     HWND foreground_before = GetForegroundWindow();
     HINSTANCE instance = GetModuleHandle(NULL);
     HWND sentinel = NULL;
@@ -164,6 +175,26 @@ int main(int argc, char **argv)
         printf("ok - Lua state still executable after smoke script\n");
     } else {
         fprintf(stderr, "FAIL - post-script Lua check: %s\n",
+                lua_tostring(L, -1));
+        g_failures++;
+    }
+
+    /* Run the wintray.app ergonomic layer smoke test. The script
+     * resolves its own package.path to find lua/wintray/app.lua. */
+    if (luaL_dofile(L, app_script) != LUA_OK) {
+        fprintf(stderr, "FAIL - app smoke script error: %s\n",
+                lua_tostring(L, -1));
+        lua_close(L);
+        DestroyWindow(sentinel);
+        return 1;
+    }
+    printf("ok - app smoke script ran to completion "
+           "(app.new/step/setters/quit/close)\n");
+
+    if (luaL_dostring(L, "assert(_G.__wintray_app_smoke_ok == true)") == LUA_OK) {
+        printf("ok - Lua state still executable after app smoke script\n");
+    } else {
+        fprintf(stderr, "FAIL - post-app-script Lua check: %s\n",
                 lua_tostring(L, -1));
         g_failures++;
     }

@@ -55,6 +55,23 @@ internal static class Program
                 print("Lua tray lifecycle completed inside CLR host")
                 """);
             Evaluate("assert(21 * 2 == 42); print('Same Lua VM still operational after tray close')");
+
+            // Run the wintray.app shared smoke script. Derive its path
+            // from the module directory: <repo>/build/Release -> <repo>/tests/app_smoke.lua
+            var moduleFull = Path.GetFullPath(moduleDir);
+            var parent1 = Directory.GetParent(moduleFull);
+            var parent2 = parent1 != null ? Directory.GetParent(parent1.FullName) : null;
+            var repoRoot = parent2 != null ? parent2.FullName : moduleFull;
+            var appScript = Path.Combine(repoRoot, "tests", "app_smoke.lua").Replace('\\', '/');
+            if (File.Exists(appScript))
+            {
+                Evaluate($"dofile([[{appScript}]])");
+                Evaluate("assert(_G.__wintray_app_smoke_ok == true); print('app smoke completed inside CLR host')");
+            }
+            else
+            {
+                Console.WriteLine($"app_smoke.lua not found at {appScript}; skipping app smoke");
+            }
         }
         finally { close(vm); NativeLibrary.Free(dll); }
         Console.WriteLine(".NET host survived closing Lua VM");

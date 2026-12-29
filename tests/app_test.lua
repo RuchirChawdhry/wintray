@@ -152,7 +152,17 @@ end
 -- Load the module under test
 -- ---------------------------------------------------------------------------
 
-package.path = "./lua/?.lua;./lua/?/init.lua;" .. package.path
+-- Resolve the lua/ directory relative to this script's location so
+-- require("wintray.app") works regardless of the working directory
+-- (CTest runs from the build directory, not the repo root).
+local script_path = debug.getinfo(1, "S").source
+if script_path:sub(1, 1) == "@" then
+    script_path = script_path:sub(2)
+end
+local script_dir = script_path:match("^(.*)[\\/]") or "."
+local lua_dir = script_dir .. "/../lua"
+package.path = lua_dir .. "/?.lua;" .. lua_dir .. "/?/init.lua;" .. package.path
+
 local app = require("wintray.app")
 
 -- ---------------------------------------------------------------------------
