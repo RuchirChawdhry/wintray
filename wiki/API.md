@@ -1,5 +1,41 @@
 # WinTray API reference
 
+## wintray.app (v0.2 ergonomic layer)
+
+The recommended API for most applications. A pure-Lua layer over the native module.
+
+```lua
+local app = require("wintray.app")
+app.run({
+  tooltip = "My application",
+  icon = {system = "information"},
+  menu = {
+    {label = "Hello", action = function(a) a:notify("Hello", "World") end},
+    {separator = true},
+    {label = "Quit", action = function(a) a:quit() end},
+  },
+})
+```
+
+| API | Purpose |
+| --- | --- |
+| `app.run(opts)` | One-shot: create, run event loop, clean up |
+| `app.new(opts)` | Create an instance for manual control |
+| `a:step(timeout_ms)` | Poll once and dispatch events; `step(0)` is non-blocking |
+| `a:run()` | Run event loop until `quit()` or error |
+| `a:quit()` | Request the event loop to stop |
+| `a:close()` | Close and release resources (idempotent) |
+| `a:notify(title, body)` | Send a notification |
+| `a:set_tooltip(text)` | Update tooltip |
+| `a:set_icon(icon)` | Update icon (string path or typed table) |
+| `a:set_visible(bool)` | Hide/show |
+
+**Options** (`app.new{...}` / `app.run{...}`): `tooltip`, `icon`, `guid`, `menu`, and callbacks `on_activate`, `on_context`, `on_taskbar_created`.
+
+**Menu items**: `{label = "...", action = function(a) ... end}`, `{separator = true}`, with optional `enabled` and `checked`.
+
+## Native wintray module
+
 ```lua
 local wintray = require("wintray")
 local tray = assert(wintray.new{tooltip = "My application"})
@@ -29,7 +65,7 @@ assert(tray:close())
 
 ### Icon sources
 
-The `icon` field in `wintray.new{...}` and the argument to `tray:set_icon(...)` accept:
+The `icon` field in `wintray.new{...}` / `app.new{...}` and the argument to `tray:set_icon(...)` / `a:set_icon(...)` accept:
 
 | Form | Description |
 | --- | --- |
@@ -45,10 +81,17 @@ The `icon` field in `wintray.new{...}` and the argument to `tray:set_icon(...)` 
 
 **Validation**: icon tables are strictly checked. Mixing `system` with `dll`/`index`, unknown keys, missing `dll`/`index` pairs, negative or non-integer `index`, wrong types, embedded NUL, and invalid UTF-8 are all rejected with Lua errors.
 
-**Transactional set**: `tray:set_icon(...)` requires an argument (nil/missing is an error). On any failure the previous icon is preserved unchanged.
+**Transactional set**: `tray:set_icon(...)` / `a:set_icon(...)` requires an argument (nil/missing is an error). On any failure the previous icon is preserved unchanged.
 
-Native failures return nil plus an error; malformed Lua arguments raise Lua errors. Event types include activate, context, double_click, menu and taskbar_created. In an existing GUI host, poll nonblocking.
+Native failures return nil plus an error; malformed Lua arguments raise Lua errors. Event types include activate, context, double_click, menu and taskbar_created. In an existing GUI host, poll nonblocking (`step(0)` or `poll(0)`).
 
+## Lifecycle semantics
+
+- All operations (create, set, poll, close) must run on the **thread that created the tray**.
+- `close()` is idempotent and should be called explicitly before destroying the Lua VM.
+- In `wintray.app`, callbacks run on the owner thread after `poll()`/`step()` returns. Callback errors are caught; cleanup is protected so it never masks the original error.
+- `app.run()` guarantees cleanup: the tray is always closed, even on error.
+- `app:close()` on failure returns `nil, err` and retains the handle for retry.
 
 ## Optional local mailslots (development branch)
 

@@ -81,6 +81,46 @@
 ---@field open fun(name: string, max_bytes: integer?): wintray.Mailslot|nil, string?
 ---@field send fun(name: string, bytes: string): boolean|nil, string?
 
+---A menu item for wintray.app. Use `label` + `action`, or `separator = true`.
+---@class wintray.app.MenuItem
+---@field label string?          # Menu label (required unless separator)
+---@field action fun(self: wintray.app.App)? # Callback invoked on selection
+---@field separator boolean?     # true for a separator line
+---@field enabled boolean?       # Default true
+---@field checked boolean?       # Default false
+
+---Options accepted by wintray.app.new() / wintray.app.run().
+---@class wintray.app.Opts
+---@field tooltip string?                            # Initial tooltip text
+---@field icon wintray.IconArg?                      # Icon source (typed table or path)
+---@field guid string?                               # Stable app-owned GUID
+---@field menu wintray.app.MenuItem[]?               # Menu items with callbacks
+---@field on_activate fun(self: wintray.app.App, event: wintray.Event)? # Left-click / double-click
+---@field on_context fun(self: wintray.app.App, event: wintray.Event)?  # Right-click
+---@field on_taskbar_created fun(self: wintray.app.App, event: wintray.Event)? # Explorer restart
+
+---A wintray.app instance. Create with wintray.app.new().
+---All methods must be called on the thread that created the tray.
+---@class wintray.app.App
+---@field step fun(self: wintray.app.App, timeout_ms: integer?): boolean|nil, string?
+---        # Poll once and dispatch events. timeout_ms=0 is non-blocking
+---        # (suitable for GUI embedded hosts); -1 waits. Returns true on
+---        # success (event or timeout), false,err on native poll failure.
+---@field run fun(self: wintray.app.App) # Run event loop until quit() or error. Guarantees cleanup.
+---@field quit fun(self: wintray.app.App) # Request the event loop to stop
+---@field is_quit fun(self: wintray.app.App): boolean
+---@field close fun(self: wintray.app.App): boolean|nil, string?
+---        # Close and release resources. Idempotent. On native failure
+---        # returns nil,err and retains the handle for retry.
+---@field notify fun(self: wintray.app.App, title: string, body: string): boolean|nil, string?
+---@field set_tooltip fun(self: wintray.app.App, text: string): boolean|nil, string?
+---@field set_icon fun(self: wintray.app.App, icon: wintray.IconArg): boolean|nil, string?
+---@field set_visible fun(self: wintray.app.App, visible: boolean): boolean|nil, string?
+
+---@class wintray.app
+---@field new fun(opts: wintray.app.Opts?): wintray.app.App # Create an app instance
+---@field run fun(opts: wintray.app.Opts)                   # One-shot: create, run, clean up
+
 local wintray = {}
 ---@type wintray.MailslotAPI
 wintray.mailslot = {}

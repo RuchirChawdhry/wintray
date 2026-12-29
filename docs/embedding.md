@@ -20,6 +20,9 @@ With `luaL_requiref(..., glb=1)` on Lua 5.4/5.5, or explicit registration in `pa
 (and as a global), so the same Lua code — including `tests/smoke.lua` — works
 unchanged in both models via `require("wintray")`.
 
+The pure-Lua `wintray.app` layer (`lua/wintray/app.lua`) works in both models
+without any native changes — it only calls the native `wintray` module.
+
 ## ABI, architecture and runtime matching
 
 All of the following must match, or the process will crash or misbehave:
@@ -41,7 +44,7 @@ From the contract in `src/wintray_core.h`:
   icon**, and only that thread polls events. Close explicitly on that thread before closing or migrating the Lua state; finalization on a foreign thread cannot safely destroy the HWND.
 - The host thread must run a **Win32 message loop**
   (`PeekMessage`/`GetMessage` + `TranslateMessage`/`DispatchMessage`) so the
-  tray window receives its `WM_*` messages. `wt_poll()` drains its own event queue and dispatches messages addressed to its hidden tray HWND, not the host's unrelated windows. In an existing GUI host use non-blocking poll(0) from the owning UI thread.
+  tray window receives its `WM_*` messages. `wt_poll()` drains its own event queue and dispatches messages addressed to its hidden tray HWND, not the host's unrelated windows. In an existing GUI host use non-blocking `poll(0)` or `step(0)` from the owning UI thread.
 - `wt_poll(tray, 0)` is non-blocking; `wt_poll(tray, -1)` waits for the next
   event. Normal host message dispatch may also populate the queue.
 - An embedded host must **not consume `WM_QUIT`** or other foreign HWND
@@ -53,6 +56,19 @@ From the contract in `src/wintray_core.h`:
 `tests/embedded_smoke.c` demonstrates the required pattern: create state,
 `luaL_requiref`, run the script, then keep dispatching messages on the same
 thread after Lua teardown.
+
+## Verified embedding matrix
+
+| Host | Lua runtime | Build/load method | Status |
+| --- | --- | --- | --- |
+| Standalone interpreter | PUC Lua 5.4.9 x64 | CMake shared `lua54.dll` + `wintray.dll` | Confirmed |
+| C host | Lua 5.4.9 | Statically linked WinTray, shared Lua DLL; `luaL_requiref` | Confirmed |
+| C host | Lua 5.4.9 | Static WinTray and static Lua, `luaL_requiref` | Confirmed |
+| C host | Lua 5.5.1 | Separate module against `lua55.dll` | Confirmed |
+| C host | LuaJIT 2.1 | Separate module against `lua51.dll` | Confirmed |
+| .NET 10 C# host | Lua 5.4.9 | `NativeLibrary` loads actual `lua54.dll`; host opens Lua state and requires matching `wintray.dll` | Confirmed (real Lua C exports) |
+
+No claims about other .NET versions. A DLL compiled for one Lua ABI is not interchangeable with another ABI. The Windows x64 PUC Lua 5.4.9 build is the first verified target; separate x64 builds for PUC Lua 5.5.1 and LuaJIT 2.1 pass both standalone and embedded-host lifecycle tests.
 
 ## Expected Lua API surface
 
@@ -70,6 +86,20 @@ tray:poll(timeout_ms)    --> event table {type=..., id=..., x=..., y=...} or nil
 tray:notify(title, body)
 tray:close()             --> idempotent; safe to call more than once
 -- Native failures return nil, diagnostic; validation errors raise Lua errors.
+```
+
+The `wintray.app` layer (`lua/wintray/app.lua`) wraps this with a
+higher-level API:
+
+```lua
+local app = require("wintray.app")
+app.run{tooltip=..., icon=..., menu={{label="Quit", action=function(a) a:quit() end}}}
+-- or manual control:
+local a = app.new{tooltip=..., menu={...}}
+while not a:is_quit() do
+  a:step(100)  -- poll with 100ms timeout; step(0) is non-blocking
+end
+a:close()
 ```
 
 Contract details the tests assert:
