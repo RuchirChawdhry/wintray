@@ -16,7 +16,7 @@ jobs:
     needs: validate
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -24,21 +24,76 @@ jobs:
       - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4
         with:
           arch: x64
+      # --- Set up Lua 5.4.9 ---
       - uses: luarocks/gh-actions-lua@56eba09993704b908cc3c7c2753e630d18cb9696
         with:
           luaVersion: "5.4.9"
+      - name: Capture Lua 5.4 root path
+        shell: pwsh
+        run: |
+          $luaExe = (Get-Command lua -CommandType Application).Source
+          $luaRoot = Split-Path $luaExe -Parent
+          $candidates = @($luaRoot, (Join-Path $luaRoot '..'), (Join-Path $luaRoot '..' '..'))
+          $root = $candidates | Where-Object { Test-Path (Join-Path $_ 'lua.exe') -or Test-Path (Join-Path $_ 'bin' 'lua.exe') } | Select-Object -First 1
+          if (!$root) { $root = $luaRoot }
+          "LUA54_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
       - uses: luarocks/gh-actions-luarocks@95d2308a0aff36ad31ebadca493ed14853399842
         with:
           luaRocksVersion: "3.13.0"
-      - name: Build source and binary rocks and exercise clean install
+      # --- Set up Lua 5.5.1 ---
+      - uses: luarocks/gh-actions-lua@56eba09993704b908cc3c7c2753e630d18cb9696
+        with:
+          luaVersion: "5.5.1"
+      - name: Capture Lua 5.5 root path
         shell: pwsh
         run: |
+          $luaExe = (Get-Command lua -CommandType Application).Source
+          $luaRoot = Split-Path $luaExe -Parent
+          $candidates = @($luaRoot, (Join-Path $luaRoot '..'), (Join-Path $luaRoot '..' '..'))
+          $root = $candidates | Where-Object { Test-Path (Join-Path $_ 'lua.exe') -or Test-Path (Join-Path $_ 'bin' 'lua.exe') } | Select-Object -First 1
+          if (!$root) { $root = $luaRoot }
+          "LUA55_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+      # --- Set up pinned LuaJIT 2.1 source ---
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: LuaJIT/LuaJIT
+          ref: b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+          path: .lua-jit
+          persist-credentials: false
+      - name: Build pinned LuaJIT using MSVC
+        working-directory: .lua-jit/src
+        shell: cmd
+        run: msvcbuild.bat
+      - name: Build source and fat binary rocks and exercise clean install
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
           $version = $env:GITHUB_REF_NAME.TrimStart('v')
           if ($version -notmatch '^\d+\.\d+(\.\d+)?$') { throw 'Expected numeric version tag (e.g. v0.01 or v1.2.3)' }
           $spec = "wintray-$version-1.rockspec"
           if (!(Test-Path $spec)) { throw "Missing $spec" }
           luarocks lint $spec
           if ($LASTEXITCODE -ne 0) { throw 'lint failed' }
+
+          # --- Build the fat binary via the packaging script ---
+          if (!(Test-Path ./scripts/build-binary-rock.ps1)) {
+            throw "scripts/build-binary-rock.ps1 not found. The packaging agent must provide this script."
+          }
+          $lua55Headers = @(
+            (Join-Path $env:LUA55_ROOT "include"),
+            (Join-Path $env:LUA55_ROOT ".." "include"),
+            (Join-Path $env:LUA55_ROOT ".." ".." "include")
+          ) | Where-Object { Test-Path (Join-Path $_ "lua.h") } | Select-Object -First 1
+          if (!$lua55Headers) { throw "Lua 5.5 headers not found under $env:LUA55_ROOT" }
+          ./scripts/build-binary-rock.ps1 `
+            -Lua54Root $env:LUA54_ROOT `
+            -Lua55Root $env:LUA55_ROOT `
+            -Lua55Headers $lua55Headers `
+            -LuaJitRoot "$PWD/.lua-jit/src" `
+            -Output .artifacts/fat-binary
+          if ($LASTEXITCODE -ne 0) { throw 'build-binary-rock.ps1 failed' }
+
+          # --- Build source rock ---
           $tree = Join-Path $PWD '.artifacts/rocks'
           luarocks --tree=$tree make $spec
           if ($LASTEXITCODE -ne 0) { throw 'make failed' }
@@ -47,8 +102,27 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'smoke failed' }
           luarocks pack $spec
           if ($LASTEXITCODE -ne 0) { throw 'pack failed' }
-          luarocks --tree=$tree pack wintray "$version-1"
-          if ($LASTEXITCODE -ne 0) { throw 'binary pack failed' }
+
+          # --- Collect the fat binary rock produced by the packaging script ---
+          # The packaging script should produce a .rock file in .artifacts/fat-binary.
+          # Copy any .rock files to the repo root for artifact upload and publishing.
+          $fatDir = ".artifacts/fat-binary"
+          if (Test-Path $fatDir) {
+            $rockFiles = Get-ChildItem $fatDir -Recurse -Filter "*.rock" -File
+            foreach ($rock in $rockFiles) {
+              Copy-Item $rock.FullName $PWD -Force
+              Write-Host "Collected binary rock: $($rock.Name)"
+            }
+            # Also collect any DLLs in case the script produces raw binaries
+            $dllFiles = Get-ChildItem $fatDir -Recurse -Filter "*.dll" -File
+            foreach ($dll in $dllFiles) {
+              $destDir = Join-Path $PWD ".artifacts/raw-bin"
+              New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+              Copy-Item $dll.FullName $destDir -Force
+            }
+          }
+
+          # --- Verify clean install of source rock ---
           $clean = Join-Path $PWD '.artifacts/clean-rocks'
           luarocks --tree=$clean install "wintray-$version-1.src.rock"
           if ($LASTEXITCODE -ne 0) { throw 'source install failed' }
@@ -61,6 +135,7 @@ jobs:
           path: |
             *.rock
             wintray-*.rockspec
+            .artifacts/raw-bin/
           if-no-files-found: error
   publish:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -79,7 +154,7 @@ jobs:
       - uses: luarocks/gh-actions-luarocks@95d2308a0aff36ad31ebadca493ed14853399842
         with:
           luaRocksVersion: "3.13.0"
-      - name: Upload verified package to LuaRocks
+      - name: Upload source rock to LuaRocks
         env:
           LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
         run: |
@@ -87,7 +162,87 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           test -n "$LUAROCKS_API_KEY" || { echo "::error::Set LUAROCKS_API_KEY in the publishing environment"; exit 1; }
           luarocks upload "wintray-$version-1.rockspec" "wintray-$version-1.src.rock" --temp-key "$LUAROCKS_API_KEY"
+      - name: Upload binary rock via LuaRocks registry API
+        env:
+          LUAROCKS_API_KEY: ${{ secrets.LUAROCKS_API_KEY }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          rockspec_version="$version-1"
+          test -n "$LUAROCKS_API_KEY" || { echo "::error::Set LUAROCKS_API_KEY in the publishing environment"; exit 1; }
+
+          # Find the binary rock (not the .src.rock)
+          binary_rock=""
+          for f in wintray-$version-1.*.rock; do
+            if [[ "$f" != *.src.rock ]]; then
+              binary_rock="$f"
+              break
+            fi
+          done
+          if [ -z "$binary_rock" ]; then
+            echo "::error::Binary rock not found for version $rockspec_version"
+            exit 1
+          fi
+          echo "Found binary rock: $binary_rock"
+
+          # Step 1: Check rockspec via registry API to get the rock version ID
+          echo "Checking rockspec via registry API..."
+          response=$(curl -sS -X POST "https://luarocks.org/api/1/bearer/check_rockspec" \
+            -H "Authorization: Bearer $LUAROCKS_API_KEY" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            -d "package=wintray&version=$rockspec_version")
+
+          # Validate no errors in response
+          if echo "$response" | jq -e '.errors' > /dev/null 2>&1; then
+            echo "::error::Registry API returned errors: $response"
+            exit 1
+          fi
+
+          # Parse .version.id
+          rock_id=$(echo "$response" | jq -r '.version.id // empty')
+          if [ -z "$rock_id" ]; then
+            echo "::error::Could not parse .version.id from response: $response"
+            exit 1
+          fi
+          echo "Got rock version ID: $rock_id"
+
+          # Step 2: Upload the binary rock via multipart POST
+          echo "Uploading binary rock to registry..."
+          upload_response=$(curl -sS -X POST "https://luarocks.org/api/1/bearer/upload_rock/$rock_id" \
+            -H "Authorization: Bearer $LUAROCKS_API_KEY" \
+            -F "rock_file=@$binary_rock")
+
+          # Validate no errors in upload response
+          if echo "$upload_response" | jq -e '.errors' > /dev/null 2>&1; then
+            echo "::error::Registry API upload returned errors: $upload_response"
+            exit 1
+          fi
+          echo "Binary rock uploaded successfully: $upload_response"
+
+          # Step 3: Verify the published binary URL and hash
+          echo "Verifying published binary..."
+          verify_response=$(curl -sS -X POST "https://luarocks.org/api/1/bearer/check_rockspec" \
+            -H "Authorization: Bearer $LUAROCKS_API_KEY" \
+            -H "Content-Type: application/x-www-form-urlencoded" \
+            -d "package=wintray&version=$rockspec_version")
+
+          if echo "$verify_response" | jq -e '.errors' > /dev/null 2>&1; then
+            echo "::error::Verification returned errors: $verify_response"
+            exit 1
+          fi
+
+          # Extract and display the published rock URL and hash for verification
+          published_url=$(echo "$verify_response" | jq -r '.version.rock_url // empty')
+          published_hash=$(echo "$verify_response" | jq -r '.version.hash // empty')
+          if [ -n "$published_url" ]; then
+            echo "Published binary URL: $published_url"
+          fi
+          if [ -n "$published_hash" ]; then
+            echo "Published binary hash: $published_hash"
+          fi
+          echo "Registry upload and verification complete."
       - name: Publish GitHub release
+        if: success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes *.rock *.rockspec

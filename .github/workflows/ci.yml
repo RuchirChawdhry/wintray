@@ -36,6 +36,18 @@ jobs:
       - name: Install WinTray into an isolated rock tree
         shell: pwsh
         run: ./scripts/verify-rock.ps1
+      - name: Build .NET embedded host probe
+        shell: pwsh
+        run: dotnet build tests/embedded_dotnet/EmbedProbe.csproj -c Release
+      - name: Run .NET embedded host probe against real Lua VM
+        shell: pwsh
+        run: |
+          $luaDll = Join-Path $PWD "build/Release/lua54.dll"
+          $moduleDir = Join-Path $PWD "build/Release"
+          if (!(Test-Path $luaDll)) { throw "Lua 5.4 DLL not found at $luaDll" }
+          if (!(Test-Path (Join-Path $moduleDir "wintray.dll"))) { throw "wintray.dll not found at $moduleDir" }
+          dotnet run --project tests/embedded_dotnet/EmbedProbe.csproj -c Release --no-build -- $luaDll $moduleDir
+          if ($LASTEXITCODE -ne 0) { throw ".NET embedded host probe failed" }
 
   runtime:
     name: Native ABI (${{ matrix.runtime }})
@@ -78,9 +90,131 @@ jobs:
           $runtime = '${{ matrix.runtime }}'
           $root = if ($runtime -eq 'luajit') { '.lua-jit/src' } else { '.lua' }
           ./scripts/test-runtime.ps1 -Runtime $runtime -LuaRoot $root
+
+  fat-binary:
+    name: Build fat binary for Lua 5.4.9/5.5.1/LuaJIT 2.1
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: step-security/msvc-dev-cmd@22c98154b708dbd743e6f27a933cf6ceba3305c4
+        with:
+          arch: x64
+      # --- Set up Lua 5.4.9 and capture its root path ---
+      - uses: luarocks/gh-actions-lua@56eba09993704b908cc3c7c2753e630d18cb9696
+        with:
+          luaVersion: "5.4.9"
+      - name: Capture Lua 5.4 root path
+        shell: pwsh
+        run: |
+          $luaExe = (Get-Command lua -CommandType Application).Source
+          $luaRoot = Split-Path $luaExe -Parent
+          # The gh-actions-lua action may install into a versioned subdirectory.
+          # Resolve the actual root that contains bin/include/lib or the exe directly.
+          $candidates = @($luaRoot, (Join-Path $luaRoot '..'), (Join-Path $luaRoot '..' '..'))
+          $root = $candidates | Where-Object { Test-Path (Join-Path $_ 'lua.exe') -or Test-Path (Join-Path $_ 'bin' 'lua.exe') } | Select-Object -First 1
+          if (!$root) { $root = $luaRoot }
+          "LUA54_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LUA54_EXE=$luaExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      # --- Set up Lua 5.5.1 and capture its root path ---
+      - uses: luarocks/gh-actions-lua@56eba09993704b908cc3c7c2753e630d18cb9696
+        with:
+          luaVersion: "5.5.1"
+      - name: Capture Lua 5.5 root path
+        shell: pwsh
+        run: |
+          $luaExe = (Get-Command lua -CommandType Application).Source
+          $luaRoot = Split-Path $luaExe -Parent
+          $candidates = @($luaRoot, (Join-Path $luaRoot '..'), (Join-Path $luaRoot '..' '..'))
+          $root = $candidates | Where-Object { Test-Path (Join-Path $_ 'lua.exe') -or Test-Path (Join-Path $_ 'bin' 'lua.exe') } | Select-Object -First 1
+          if (!$root) { $root = $luaRoot }
+          "LUA55_ROOT=$root" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LUA55_EXE=$luaExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      # --- Set up pinned LuaJIT 2.1 source ---
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: LuaJIT/LuaJIT
+          ref: b82d612fe6d4d9901e63cb9fb9d7ddd201b03180
+          path: .lua-jit
+          persist-credentials: false
+      - name: Build pinned LuaJIT using MSVC
+        working-directory: .lua-jit/src
+        shell: cmd
+        run: msvcbuild.bat
+      - name: Capture LuaJIT root path
+        shell: pwsh
+        run: |
+          $luajitExe = Join-Path $PWD ".lua-jit/src/luajit.exe"
+          if (!(Test-Path $luajitExe)) { throw "LuaJIT executable not found at $luajitExe" }
+          "LUAJIT_ROOT=$PWD/.lua-jit/src" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LUAJIT_EXE=$luajitExe" | Out-File -FilePath $env:GITHUB_ENV -Append
+      # --- Build the fat binary via the packaging script ---
+      - name: Build fat binary rock
+        shell: pwsh
+        run: |
+          if (!(Test-Path ./scripts/build-binary-rock.ps1)) {
+            throw "scripts/build-binary-rock.ps1 not found. The packaging agent must provide this script."
+          }
+          $lua55Headers = Join-Path $env:LUA55_ROOT "include"
+          if (!(Test-Path $lua55Headers)) {
+            # Fall back to searching common header locations
+            $lua55Headers = @(
+              (Join-Path $env:LUA55_ROOT "include"),
+              (Join-Path $env:LUA55_ROOT ".." "include"),
+              (Join-Path $env:LUA55_ROOT ".." ".." "include")
+            ) | Where-Object { Test-Path (Join-Path $_ "lua.h") } | Select-Object -First 1
+          }
+          if (!$lua55Headers) { throw "Lua 5.5 headers not found under $env:LUA55_ROOT" }
+          ./scripts/build-binary-rock.ps1 `
+            -Lua54Root $env:LUA54_ROOT `
+            -Lua55Root $env:LUA55_ROOT `
+            -Lua55Headers $lua55Headers `
+            -LuaJitRoot $env:LUAJIT_ROOT `
+            -Output .artifacts/fat-binary
+          if ($LASTEXITCODE -ne 0) { throw "build-binary-rock.ps1 failed" }
+      # --- Verify the fat binary exists ---
+      - name: Verify fat binary output
+        shell: pwsh
+        run: |
+          $outputDir = ".artifacts/fat-binary"
+          if (!(Test-Path $outputDir)) { throw "Fat binary output directory not found: $outputDir" }
+          $files = Get-ChildItem $outputDir -Recurse -File
+          if ($files.Count -eq 0) { throw "No files produced in $outputDir" }
+          $files | ForEach-Object { Write-Host "Produced: $($_.FullName) ($($_.Length) bytes)" }
+      # --- Test the same fat binary against all three runtimes ---
+      - name: Test fat binary with Lua 5.4
+        shell: pwsh
+        run: |
+          ./scripts/verify-fat-binary.ps1 `
+            -Runtime "5.4" `
+            -LuaRoot $env:LUA54_ROOT `
+            -BinaryDir .artifacts/fat-binary
+          if ($LASTEXITCODE -ne 0) { throw "Fat binary test failed for Lua 5.4" }
+      - name: Test fat binary with Lua 5.5
+        shell: pwsh
+        run: |
+          ./scripts/verify-fat-binary.ps1 `
+            -Runtime "5.5" `
+            -LuaRoot $env:LUA55_ROOT `
+            -BinaryDir .artifacts/fat-binary
+          if ($LASTEXITCODE -ne 0) { throw "Fat binary test failed for Lua 5.5" }
+      - name: Test fat binary with LuaJIT
+        shell: pwsh
+        run: |
+          ./scripts/verify-fat-binary.ps1 `
+            -Runtime "luajit" `
+            -LuaRoot $env:LUAJIT_ROOT `
+            -BinaryDir .artifacts/fat-binary
+          if ($LASTEXITCODE -ne 0) { throw "Fat binary test failed for LuaJIT" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: fat-binary
+          path: .artifacts/fat-binary/
+          if-no-files-found: error
+
   validate:
     name: Windows build and LuaRocks smoke
-    needs: [package-smoke, runtime]
+    needs: [package-smoke, runtime, fat-binary]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -88,4 +222,8 @@ jobs:
         env:
           PACKAGE_RESULT: ${{ needs.package-smoke.result }}
           RUNTIME_RESULT: ${{ needs.runtime.result }}
-        run: test "$PACKAGE_RESULT" = success && test "$RUNTIME_RESULT" = success
+          FAT_BINARY_RESULT: ${{ needs.fat-binary.result }}
+        run: |
+          test "$PACKAGE_RESULT" = success && \
+          test "$RUNTIME_RESULT" = success && \
+          test "$FAT_BINARY_RESULT" = success
