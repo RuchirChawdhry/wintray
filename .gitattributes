@@ -1,0 +1,3 @@
+# Show the Lua-facing library rather than its native Win32 implementation.
+# This affects language statistics only, not syntax highlighting.
+src/** -linguist-detectable
